@@ -15,7 +15,14 @@ from caption_install import (
     restart_comfyui,
 )
 from i18n import tr
-from models_tools import DownloadCancelled, DownloadToken, human_size
+from models_tools import (
+    DownloadCancelled,
+    DownloadToken,
+    endpoint_port,
+    human_size,
+    wait_port,
+)
+from platform_support import comfyui_manageable
 
 BG = "#1b1b1f"
 PANEL = "#25252b"
@@ -291,6 +298,21 @@ class CaptionManager(tk.Toplevel):
         if engine is None or engine.family == "florence":
             return
         status = engine_status(engine, self.cfg)
+        if (
+            not status["vision"]
+            and not comfyui_manageable(self.cfg)
+            and wait_port("127.0.0.1", endpoint_port(self.cfg), 0.5)
+        ):
+            messagebox.showinfo(
+                tr("Moteurs de captioning"),
+                tr(
+                    "Le backend vision doit être installé pendant que ComfyUI "
+                    "est arrêté.\n\nArrête le build depuis Comfy Desktop, "
+                    "relance cette installation, puis redémarre Desktop."
+                ),
+                parent=self,
+            )
+            return
         if status["ready"]:
             question = tr(
                 "{label} est déjà prêt. Réinstaller le node, le backend et le "
@@ -319,6 +341,8 @@ class CaptionManager(tk.Toplevel):
                 )
             lines.append(
                 tr("ComfyUI sera redémarré. Continuer ?")
+                if comfyui_manageable(self.cfg)
+                else tr("ComfyUI devra être redémarré depuis Desktop. Continuer ?")
             )
             question = "\n".join(lines)
         if not messagebox.askyesno(
@@ -345,6 +369,16 @@ class CaptionManager(tk.Toplevel):
             messagebox.showwarning(
                 tr("Moteurs de captioning"),
                 tr("Une génération est en cours. Attends la fin avant de redémarrer."),
+                parent=self,
+            )
+            return
+        if not comfyui_manageable(self.cfg):
+            messagebox.showinfo(
+                tr("Moteurs de captioning"),
+                tr(
+                    "ComfyUI est géré par Comfy Desktop. Redémarre le build "
+                    "depuis Desktop."
+                ),
                 parent=self,
             )
             return

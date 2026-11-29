@@ -342,10 +342,23 @@ def comfy_models_dir(cfg: dict[str, Any]) -> Path:
     value = str(section.get("models_dir", "") or "").strip()
     if value:
         return Path(value)
-    root = str(section.get("root", "") or "").strip()
-    if root:
+    root_value = str(section.get("root", "") or "").strip()
+    root = Path(root_value) if root_value else None
+    if root is None:
+        # Comfy Desktop/auto-detected installs keep root out of config.toml.
+        try:
+            from models_tools import comfyui_root  # noqa: PLC0415
+
+            root = comfyui_root(cfg)
+        except Exception:  # noqa: BLE001
+            root = None
+    if root is not None:
         base = Path(root)
-        return base / "ComfyUI" / "models" if (base / "ComfyUI").exists() else base / "models"
+        return (
+            base / "ComfyUI" / "models"
+            if (base / "ComfyUI").exists()
+            else base / "models"
+        )
     return Path(__file__).resolve().parents[1] / "models"
 
 

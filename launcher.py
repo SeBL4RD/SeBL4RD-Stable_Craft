@@ -44,6 +44,7 @@ from platform_support import (  # noqa: E402
     comfyui_manageable,
     comfyui_main,
     comfyui_python,
+    desktop_builds,
     start_comfyui_process,
 )
 
@@ -323,8 +324,10 @@ def find_comfyui(cfg: dict[str, Any]) -> tuple[Path | None, Path | None, Path | 
 
     if os.name == "nt":
         if start is None and root is not None:
-            start = root / "run_nvidia_gpu.bat"
-        if start is None or python is None:
+            portable_launcher = root / "run_nvidia_gpu.bat"
+            if portable_launcher.exists():
+                start = portable_launcher
+        if root is None and start is None:
             candidates = [
                 Path("F:/ComfyUI_windows_portable"),
                 Path("C:/ComfyUI_windows_portable"),
@@ -344,6 +347,15 @@ def find_comfyui(cfg: dict[str, Any]) -> tuple[Path | None, Path | None, Path | 
                     root = candidate
                     start = candidate_start
                     python = candidate_python
+                    break
+        if root is None or python is None:
+            for build in desktop_builds():
+                if root is None:
+                    root = build["root"]
+                    python = python or build["python"]
+                    break
+                if comfyui_app_dir(root) == build["app"]:
+                    python = python or build["python"]
                     break
         return start, python, root, None
 
@@ -497,11 +509,21 @@ def find_ui_python(cfg: dict[str, Any]) -> tuple[Path | None, Path | None, str |
         )
         if check.returncode != 0:
             if os.name == "nt":
-                detail = (
-                    "Tkinter est absent ou Python est trop ancien "
-                    f"({base_python}).\n\n"
-                    "Installe Python 3.11+ depuis python.org (coche tcl/tk et pip)."
-                )
+                if "python_embeded" in str(base_python).casefold():
+                    detail = (
+                        "Le Python embarqué de ComfyUI n'a pas Tkinter et ne "
+                        "doit pas être modifié.\n\n"
+                        "Installe Python 3.11+ depuis python.org (coche "
+                        "« tcl/tk and IDLE » et « Add python.exe to PATH »), "
+                        "puis relance StableCraft."
+                    )
+                else:
+                    detail = (
+                        "Tkinter est absent ou Python est trop ancien "
+                        f"({base_python}).\n\n"
+                        "Installe Python 3.11+ depuis python.org (coche "
+                        "tcl/tk et pip)."
+                    )
             else:
                 detail = (
                     f"Python 3.11+ avec Tkinter est requis ({base_python}).\n\n"
@@ -675,7 +697,9 @@ def main() -> int:
             "StableCraft — Python ComfyUI introuvable",
             "Le bridge Windows utilise le Python de ComfyUI.\n\n"
             "Renseigne [comfyui] python dans config.toml, par exemple :\n"
-            "python = \"F:/ComfyUI_windows_portable/python_embeded/python.exe\"",
+            "portable : python = \"F:/ComfyUI_windows_portable/python_embeded/python.exe\"\n"
+            "Desktop  : python = \"C:/Users/vous/AppData/Local/Comfy-Desktop/"
+            "ComfyUI-Installs/ComfyUI/ComfyUI/.venv/Scripts/python.exe\"",
         )
         return 1
 
@@ -704,11 +728,20 @@ def main() -> int:
             return 1
         if os.name == "nt":
             if start_command is None or not start_command.exists():
-                show_error(
-                    "StableCraft — ComfyUI introuvable",
-                    "Aucun lanceur ComfyUI valide trouvé.\n\n"
-                    "Renseigne [comfyui] root et [comfyui] start_command dans config.toml.",
-                )
+                if comfy_root is not None and comfyui_app_dir(comfy_root) is not None:
+                    detail = (
+                        "ComfyUI semble être une installation Desktop ou un venv, "
+                        "sans lanceur portable.\n\n"
+                        "Mets [comfyui] manage = false, démarre Comfy Desktop "
+                        f"(ou ton instance ComfyUI), puis relance {LAUNCH_SCRIPT}."
+                    )
+                else:
+                    detail = (
+                        "Aucun lanceur ComfyUI valide trouvé.\n\n"
+                        "Renseigne [comfyui] root et [comfyui] start_command "
+                        "dans config.toml."
+                    )
+                show_error("StableCraft — ComfyUI introuvable", detail)
                 return 1
             launch_command = comfyui_launch_command(start_command, cfg)
             if launch_command != start_command:

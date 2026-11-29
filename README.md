@@ -28,7 +28,7 @@ on your own GPU, with ComfyUI as the generation engine.
 - **6 models available** for now;
 - on-demand model manager (**Locate** / **Download**) and automatic check for the
   required custom nodes;
-- English/French UI, English by default.
+- English/French UI, follows the OS language by default (`language = "auto"`).
 
 
 <a href="./demo/t2i_forest.png" target="_blank"><img src="./demo/t2i_forest.png" alt="Image 1" width="400"></a> <a href="./demo/DEMO_StableCraft_EDIT.jpg" target="_blank"><img src="./demo/DEMO_StableCraft_EDIT.jpg" alt="Image 2" width="400"></a>
@@ -69,7 +69,9 @@ checked through the commands exposed by each build, not through a fixed version 
 - **PhotoCraft 0.16.0** or newer.
 - **ComfyUI** recent enough: `0.42.1+` for Qwen Image 2.1 and Krea 2,
   `0.43+` for MOSS-Image EDIT, `0.45+` for MiniMax H3 Image.
-- **Python 3.11+** with **Tkinter**.
+- **Python 3.11+** with **Tkinter**. ComfyUI's embedded Python cannot be used:
+  it is an embeddable build without Tkinter, and StableCraft never writes into
+  the ComfyUI environment.
 
 ### Models
 
@@ -149,6 +151,31 @@ If ComfyUI uses a non-default port, pass `-ComfyEndpoint` or edit
 powershell -NoProfile -ExecutionPolicy Bypass -File installer\install.ps1 `
   -ComfyEndpoint "http://127.0.0.1:12452"
 ```
+
+#### ComfyUI Desktop
+
+The installer and launcher detect **Comfy Desktop** builds (Standalone, a
+portable/git build added to Desktop, or a build with its own `.venv`) from
+`installations.json` and the documented `ComfyUI-Installs` folders. For those
+builds StableCraft sets `manage = false` and uses the build's own Python
+(`.venv\Scripts\python.exe`), because Desktop owns the process.
+
+If detection misses your build, point `config.toml` at it:
+
+```toml
+[comfyui]
+endpoint = "http://127.0.0.1:8188"
+manage = false
+# Folder that contains main.py, or the build folder that contains ComfyUI\main.py.
+root = "C:/Users/you/AppData/Local/Comfy-Desktop/ComfyUI-Installs/ComfyUI/ComfyUI"
+python = "C:/Users/you/AppData/Local/Comfy-Desktop/ComfyUI-Installs/ComfyUI/ComfyUI/.venv/Scripts/python.exe"
+start_command = ""
+```
+
+Start the build from Comfy Desktop, then launch StableCraft. Restart it from
+Desktop after installing a custom node or the caption vision backend. Models
+downloaded by StableCraft go to its own `models\` folder and stay visible
+through `extra_model_paths.yaml`; Desktop's shared models stay untouched.
 
 ### Installation Linux
 
@@ -350,7 +377,8 @@ LoRA previews and logs; `models/` holds model files.
 ## Language
 
 English/French, selector in the header, saved in `config.toml` (`[app] language`),
-restart required.
+restart required. A fresh install uses `"auto"` and follows the OS language; set
+`"en"` or `"fr"` to force one.
 
 ## Updates
 

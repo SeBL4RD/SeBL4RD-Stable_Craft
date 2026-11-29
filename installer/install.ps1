@@ -5,7 +5,7 @@
 .DESCRIPTION
     - utilise le dossier du dépôt/archive tel quel, sans copie dans AppData ni
       dans un autre dossier ;
-    - détecte PhotoCraft et le Python embarqué de ComfyUI ;
+    - détecte PhotoCraft et ComfyUI (portable ou Comfy Desktop/venv) ;
     - crée user\, models\ et écrit config.toml si nécessaire ;
     - crée un raccourci StableCraft vers StableCraft.bat ;
     - ne télécharge aucun modèle.
@@ -18,6 +18,11 @@
       -PhotoCraft "D:\Programmes\photocraft-0.14.0-windows-x64-portable\photocraft.exe" `
       -ComfyPython "F:\ComfyUI_windows_portable\python_embeded\python.exe" `
       -ConfigFile .\config.toml -NoShortcuts
+
+.EXAMPLE
+    # Comfy Desktop : le dossier du build, ou son python de venv.
+    powershell -ExecutionPolicy Bypass -File installer\install.ps1 `
+      -ComfyPython "C:\Users\vous\AppData\Local\Comfy-Desktop\ComfyUI-Installs\ComfyUI"
 #>
 
 [CmdletBinding()]
@@ -62,6 +67,7 @@ function Find-PhotoCraft {
 }
 
 function Find-ComfyPython {
+    param([switch]$Quick)
     $candidates = @(
         "F:\ComfyUI_windows_portable\python_embeded\python.exe",
         "C:\ComfyUI_windows_portable\python_embeded\python.exe",
@@ -71,12 +77,144 @@ function Find-ComfyPython {
     foreach ($candidate in $candidates) {
         if (Test-Path $candidate) { return (Resolve-Path $candidate).Path }
     }
+    if ($Quick) { return $null }
     $roots = @("C:\", "D:\", "E:\", "F:\")
     foreach ($root in $roots) {
         if (-not (Test-Path $root)) { continue }
         $found = Get-ChildItem -Path $root -Filter "python.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match "python_embeded" } | Select-Object -First 1
         if ($found) { return $found.FullName }
+    }
+    return $null
+}
+
+function Find-ComfyPythonInRoot([string]$RootValue) {
+    $candidates = @(
+        (Join-Path $RootValue "python_embeded\python.exe"),
+        (Join-Path $RootValue "ComfyUI\.venv\Scripts\python.exe"),
+        (Join-Path $RootValue ".venv\Scripts\python.exe"),
+        (Join-Path $RootValue "ComfyUI\venv\Scripts\python.exe"),
+        (Join-Path $RootValue "venv\Scripts\python.exe"),
+        (Join-Path $RootValue "ComfyUI\envs\default\Scripts\python.exe"),
+        (Join-Path $RootValue "envs\default\Scripts\python.exe")
+    )
+    foreach ($candidate in $candidates) {
+        if (Test-Path $candidate -PathType Leaf) { return (Resolve-Path $candidate).Path }
+    }
+    return $null
+}
+
+function Get-ComfyRootForPython([string]$PythonPath) {
+    if (-not (Test-Path $PythonPath -PathType Leaf)) { return $null }
+    $dir = Split-Path $PythonPath -Parent
+    $leaf = (Split-Path $dir -Leaf).ToLowerInvariant()
+    if ($leaf -eq "scripts" -or $leaf -eq "bin") { $dir = Split-Path $dir -Parent }
+    $leaf = (Split-Path $dir -Leaf).ToLowerInvariant()
+    if ($leaf -eq ".venv" -or $leaf -eq "venv" -or $leaf -eq "env") {
+        $dir = Split-Path $dir -Parent
+    }
+    $current = $dir
+    for ($i = 0; $i -lt 4 -and $current; $i++) {
+        if (Test-Path (Join-Path $current "main.py")) { return $current }
+        if (Test-Path (Join-Path $current "ComfyUI\main.py")) { return $current }
+        $parent = Split-Path $current -Parent
+        if (-not $parent -or $parent -eq $current) { break }
+        $current = $parent
+    }
+    return $null
+}
+
+function Resolve-ComfyInstall([string]$Value) {
+    if (-not $Value) { return $null }
+    $root = $null
+    $python = $null
+    if (Test-Path $Value -PathType Container) {
+        $root = (Resolve-Path $Value).Path
+        $python = Find-ComfyPythonInRoot $root
+    } elseif (Test-Path $Value -PathType Leaf) {
+        $python = (Resolve-Path $Value).Path
+        $root = Get-ComfyRootForPython $python
+    }
+    if (-not $root -or -not $python) { return $null }
+    $start = Join-Path $root "run_nvidia_gpu.bat"
+    if (-not (Test-Path $start)) { $start = "" }
+    $kind = "external"
+    if ($start) { $kind = "portable" }
+    elseif ($python -match "\.venv[\\/]" -or $python -match "[\\/]venv[\\/]") { $kind = "desktop" }
+    return [pscustomobject]@{
+        Root = $root
+        Python = $python
+        Start = $start
+        Manage = [bool]$start
+        Kind = $kind
+    }
+}
+
+function Find-PortableComfyInstall {
+    param([switch]$Quick)
+    $python = Find-ComfyPython -Quick:$Quick
+    if (-not $python) { return $null }
+    return Resolve-ComfyInstall $python
+}
+
+function Find-DesktopComfyInstall {
+    $files = @()
+    if ($env:APPDATA) {
+        $files += Join-Path $env:APPDATA "comfyui-desktop-2\installations.json"
+        $files += Join-Path $env:APPDATA "Comfy Desktop\installations.json"
+        $files += Join-Path $env:APPDATA "ComfyUI\installations.json"
+        Get-ChildItem -Path $env:APPDATA -Filter "installations.json" -File -ErrorAction SilentlyContinue |
+            ForEach-Object { $files += $_.FullName }
+    }
+    foreach ($file in ($files | Select-Object -Unique)) {
+        if (-not (Test-Path $file)) { continue }
+        try { $data = Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json } catch { continue }
+        foreach ($rec in @($data)) {
+            if (-not $rec) { continue }
+            $base = $null
+            if ($rec.adopted -eq $true -and $rec.adoptedBaseDir) { $base = $rec.adoptedBaseDir }
+            elseif ($rec.installPath) { $base = $rec.installPath }
+            if (-not $base -and $rec.adoptedBaseDir) { $base = $rec.adoptedBaseDir }
+            if (-not $base -or -not (Test-Path $base)) { continue }
+            $python = $null
+            if ($rec.adoptedPythonPath -and (Test-Path $rec.adoptedPythonPath)) {
+                $python = (Resolve-Path $rec.adoptedPythonPath).Path
+            }
+            if (-not $python) { $python = Find-ComfyPythonInRoot $base }
+            if (-not $python) { continue }
+            $install = Resolve-ComfyInstall $python
+            if ($install) {
+                if ($rec.adopted -eq $true) {
+                    $install.Manage = $false
+                    $install.Start = ""
+                    $install.Kind = "desktop"
+                }
+                return $install
+            }
+        }
+    }
+    $bases = @()
+    foreach ($root in @(
+        (Join-Path $env:LOCALAPPDATA "Comfy-Desktop\ComfyUI-Installs"),
+        (Join-Path $env:USERPROFILE "ComfyUI-Installs")
+    )) {
+        if ($root -and (Test-Path $root)) {
+            Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue |
+                ForEach-Object { $bases += $_.FullName }
+        }
+    }
+    if ($env:LOCALAPPDATA) {
+        $programs = Join-Path $env:LOCALAPPDATA "Programs"
+        if (Test-Path $programs) {
+            Get-ChildItem -Path $programs -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                $candidate = Join-Path $_.FullName "resources\ComfyUI"
+                if (Test-Path $candidate) { $bases += $candidate }
+            }
+        }
+    }
+    foreach ($base in $bases) {
+        $install = Resolve-ComfyInstall $base
+        if ($install) { return $install }
     }
     return $null
 }
@@ -101,6 +239,7 @@ function Set-ConfigPaths([string]$Text) {
     $text = $text -replace '(?m)^\s*executable\s*=.*$', "executable = `"$script:PhotoToml`""
     $text = $text -replace '(?m)^\s*control_port\s*=\s*7878\s*$', 'control_port = 7990'
     $text = $text -replace '(?m)^\s*root\s*=.*$', "root = `"$script:ComfyRootToml`""
+    $text = $text -replace '(?m)^\s*manage\s*=.*$', "manage = $script:ManageValue"
     $text = $text -replace '(?m)^\s*start_command\s*=.*$', "start_command = `"$script:StartToml`""
     $text = $text -replace '(?m)^\s*control_token_file\s*=.*$', "control_token_file = `"$script:TokenToml`""
     $text = $text -replace '(?m)^\s*automation_root\s*=.*$', "automation_root = `"$script:UserToml`""
@@ -154,14 +293,23 @@ $PhotoCraft = (Resolve-Path $PhotoCraft).Path
 Write-Host "PhotoCraft : $PhotoCraft" -ForegroundColor Green
 
 Write-Step "Détection de ComfyUI"
-if (-not $ComfyPython) { $ComfyPython = Find-ComfyPython }
-if (-not $ComfyPython) {
-    $ComfyPython = Read-Host "Chemin complet du python_embeded de ComfyUI"
+$comfyInstall = $null
+if ($ComfyPython) { $comfyInstall = Resolve-ComfyInstall $ComfyPython }
+if (-not $comfyInstall) { $comfyInstall = Find-PortableComfyInstall -Quick }
+if (-not $comfyInstall) { $comfyInstall = Find-DesktopComfyInstall }
+if (-not $comfyInstall) { $comfyInstall = Find-PortableComfyInstall }
+if (-not $comfyInstall) {
+    $comfyInput = Read-Host "Chemin de ComfyUI (dossier contenant main.py) ou de son python (.venv\Scripts\python.exe)"
+    $comfyInstall = Resolve-ComfyInstall $comfyInput
 }
-if (-not (Test-Path $ComfyPython)) {
-    throw "python_embeded introuvable : $ComfyPython"
+if (-not $comfyInstall) {
+    throw "ComfyUI introuvable. Donne le dossier qui contient main.py (ou ComfyUI\main.py), ou son python de venv."
 }
-$ComfyPython = (Resolve-Path $ComfyPython).Path
+$ComfyPython = $comfyInstall.Python
+$comfyRoot = $comfyInstall.Root
+$startCommand = $comfyInstall.Start
+$manage = $comfyInstall.Manage
+Write-Host "ComfyUI : $comfyRoot ($($comfyInstall.Kind))" -ForegroundColor Green
 Write-Host "Python ComfyUI : $ComfyPython" -ForegroundColor Green
 
 Write-Step "Vérification du Python de l'UI"
@@ -226,8 +374,6 @@ if (Test-Path $legacySessions) {
 }
 
 $configTarget = Join-Path $Root "config.toml"
-$comfyRoot = Split-Path (Split-Path $ComfyPython)
-$startCommand = Join-Path $comfyRoot "run_nvidia_gpu.bat"
 
 if (-not $ComfyEndpoint) {
     $ComfyEndpoint = "http://127.0.0.1:8188"
@@ -254,6 +400,8 @@ $script:ComfyToml = Convert-ToTomlPath $ComfyPython
 $script:PhotoToml = Convert-ToTomlPath $PhotoCraft
 $script:ComfyRootToml = Convert-ToTomlPath $comfyRoot
 $script:StartToml = Convert-ToTomlPath $startCommand
+$script:ManageValue = "false"
+if ($manage) { $script:ManageValue = "true" }
 
 Write-Step "Configuration"
 if ($ConfigFile) {
@@ -370,8 +518,12 @@ Write-Host "StableCraft       : $Root"
 Write-Host "Données           : $userDir"
 Write-Host "Modèles           : $models"
 Write-Host "PhotoCraft        : $PhotoCraft"
+Write-Host "ComfyUI           : $comfyRoot ($($comfyInstall.Kind))"
 Write-Host "Python ComfyUI    : $ComfyPython"
 Write-Host "Endpoint ComfyUI  : $ComfyEndpoint"
+if (-not $manage) {
+    Write-Host "Mode              : externe (manage = false). Démarre Comfy Desktop / ComfyUI avant StableCraft." -ForegroundColor Yellow
+}
 Write-Host "Config            : $configTarget"
 Write-Host "Lanceur           : $StableCraftBat"
 Write-Host ""

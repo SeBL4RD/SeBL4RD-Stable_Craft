@@ -6,6 +6,10 @@ entries fall back to the source string.
 
 from __future__ import annotations
 
+import locale
+import os
+import sys
+
 LANG = "en"
 
 EN: dict[str, str] = {
@@ -397,8 +401,9 @@ EN: dict[str, str] = {
     "Décris l'image à générer.": "Describe the image to generate.",
     "Écris ce que tu veux changer.": "Describe what you want to change.",
     "Python ComfyUI introuvable": "ComfyUI Python not found",
-    "Renseigne [comfyui] python dans config.toml avec le python_embeded de ComfyUI.": (
-        "Set [comfyui] python in config.toml to ComfyUI's python_embeded path."
+    "Renseigne [comfyui] python dans config.toml avec le python de ComfyUI (python_embeded ou .venv\\Scripts\\python.exe).": (
+        "Set [comfyui] python in config.toml to ComfyUI's Python "
+        "(python_embeded or .venv\\Scripts\\python.exe)."
     ),
     "Bridge introuvable": "Bridge not found",
     "Lancement impossible": "Could not start",
@@ -957,6 +962,17 @@ EN: dict[str, str] = {
     ),
     "• le modèle {size} Go": "• the model ({size} GB)",
     "ComfyUI sera redémarré. Continuer ?": "ComfyUI will be restarted. Continue?",
+    "ComfyUI devra être redémarré depuis Desktop. Continuer ?": (
+        "ComfyUI will have to be restarted from Desktop. Continue?"
+    ),
+    "ComfyUI est géré par Comfy Desktop. Redémarre le build depuis Desktop.": (
+        "ComfyUI is managed by Comfy Desktop. Restart the build from Desktop."
+    ),
+    "Le backend vision doit être installé pendant que ComfyUI est arrêté.\n\nArrête le build depuis Comfy Desktop, relance cette installation, puis redémarre Desktop.": (
+        "The vision backend must be installed while ComfyUI is stopped.\n\n"
+        "Stop the build from Comfy Desktop, run this installation again, "
+        "then restart Desktop."
+    ),
     "{label} est déjà prêt. Réinstaller le node, le backend et le modèle ?": (
         "{label} is already ready. Reinstall the node, backend and model?"
     ),
@@ -1029,18 +1045,50 @@ EN: dict[str, str] = {
         "SD prompt, art critic, NSFW. ~5.4 GB. Runs through the "
         "ComfyUI-JoyCaption node."
     ),
-    "Prompt génératif": "Generation prompt",
+    "Nœud ComfyUI manquant.": "Missing ComfyUI node.",
+    "1.0 = édition complète. En dessous, le résultat conserve davantage l'image source ; 0.8-1.0 recommandé avec FLUX.2 Klein.": (
+        "1.0 = full edit. Below that, the result keeps more of the source "
+        "image; 0.8-1.0 is recommended with FLUX.2 Klein."
+    ),
     "Prompt cinématique": "Cinematic prompt",
+    "Prompt génératif": "Generation prompt",
     "Descriptif": "Descriptive",
     "Prompt Stable Diffusion": "Stable Diffusion prompt",
     "Critique d'art": "Art critic",
 }
 
 
+def system_language() -> str:
+    """Best guess at the OS UI language: French if it starts with 'fr'."""
+    value = ""
+    if sys.platform == "win32":
+        try:
+            import ctypes  # noqa: PLC0415
+
+            langid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            value = locale.windows_locale.get(langid, "")
+        except Exception:  # noqa: BLE001
+            value = ""
+    if not value:
+        for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+            value = os.environ.get(name, "")
+            if value:
+                break
+    if not value:
+        try:
+            value = locale.getlocale()[0] or ""
+        except Exception:  # noqa: BLE001
+            value = ""
+    return "fr" if str(value).lower().startswith("fr") else "en"
+
+
 def set_language(language: str | None) -> None:
     global LANG
-    value = str(language or "en").lower()
-    LANG = "fr" if value.startswith("fr") else "en"
+    value = str(language or "").strip().lower()
+    if value in {"", "auto", "system"}:
+        LANG = system_language()
+    else:
+        LANG = "fr" if value.startswith("fr") else "en"
 
 
 def current_language() -> str:

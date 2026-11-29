@@ -28,7 +28,7 @@ Tout tourne en local, sur son propre GPU, avec ComfyUI comme moteur de générat
 - **6 modèles disponibles** pour le moment ;
 - gestionnaire de modèles à la demande (**Localiser** / **Télécharger**) et vérification
   automatique des nœuds custom requis ;
-- UI anglais/français, anglais par défaut.
+- UI anglais/français, langue du système par défaut (`language = "auto"`).
 
 
 <a href="./demo/t2i_forest.png" target="_blank"><img src="./demo/t2i_forest.png" alt="Image 1" width="400"></a> <a href="./demo/DEMO_StableCraft_EDIT.jpg" target="_blank"><img src="./demo/DEMO_StableCraft_EDIT.jpg" alt="Image 2" width="400"></a>
@@ -71,7 +71,9 @@ numéro de version figé.
 - **PhotoCraft 0.16.0** ou supérieur.
 - **ComfyUI** assez récent : `0.42.1+` pour Qwen Image 2.1 et Krea 2,
   `0.43+` pour MOSS-Image EDIT, `0.45+` pour MiniMax H3 Image.
-- **Python 3.11+** avec **Tkinter**.
+- **Python 3.11+** avec **Tkinter**. Le Python embarqué de ComfyUI ne peut pas
+  être utilisé : c'est une build « embeddable » sans Tkinter, et StableCraft
+  n'écrit jamais dans l'environnement ComfyUI.
 
 ### Modèles
 
@@ -154,6 +156,32 @@ Si ComfyUI utilise un autre port, passez `-ComfyEndpoint` ou modifiez
 powershell -NoProfile -ExecutionPolicy Bypass -File installer\install.ps1 `
   -ComfyEndpoint "http://127.0.0.1:12452"
 ```
+
+#### ComfyUI Desktop
+
+L'installateur et le lanceur détectent les builds **Comfy Desktop** (Standalone,
+build portable/git ajouté à Desktop, ou build avec son propre `.venv`) via
+`installations.json` et les dossiers `ComfyUI-Installs`. Pour ces builds,
+StableCraft écrit `manage = false` et utilise le Python du build
+(`.venv\Scripts\python.exe`), car c'est Desktop qui gère le processus.
+
+Si la détection rate votre build, pointez `config.toml` dessus :
+
+```toml
+[comfyui]
+endpoint = "http://127.0.0.1:8188"
+manage = false
+# Dossier qui contient main.py, ou dossier de build qui contient ComfyUI\main.py.
+root = "C:/Users/vous/AppData/Local/Comfy-Desktop/ComfyUI-Installs/ComfyUI/ComfyUI"
+python = "C:/Users/vous/AppData/Local/Comfy-Desktop/ComfyUI-Installs/ComfyUI/ComfyUI/.venv/Scripts/python.exe"
+start_command = ""
+```
+
+Démarrez le build depuis Comfy Desktop, puis lancez StableCraft. Redémarrez-le
+depuis Desktop après l'installation d'un nœud custom ou du backend vision de
+captioning. Les modèles téléchargés par StableCraft vont dans son dossier
+`models\` et restent visibles via `extra_model_paths.yaml` ; les modèles
+partagés de Desktop ne sont pas touchés.
 
 ### Installation Linux
 
@@ -363,7 +391,8 @@ les modèles.
 ## Langue
 
 Anglais/français, sélecteur dans l'en-tête, enregistré dans `config.toml`
-(`[app] language`), redémarrage requis.
+(`[app] language`), redémarrage requis. Une installation neuve utilise `"auto"`
+et suit la langue du système ; mets `"en"` ou `"fr"` pour forcer.
 
 ## Mises à jour
 

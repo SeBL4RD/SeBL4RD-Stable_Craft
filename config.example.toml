@@ -13,8 +13,8 @@
 # Rien n'est écrit dans AppData.
 
 [app]
-# "en" (default) or "fr"
-language = "en"
+# "auto" (OS language), "en" or "fr"
+language = "auto"
 theme = "dark"
 default_profile = "flux3_klein"
 # Vide = <dossier StableCraft>/user/sessions
@@ -48,14 +48,18 @@ endpoint = "http://127.0.0.1:8188"
 #         StableCraft se contente de vérifier l'endpoint.
 manage = true
 # Dossier ComfyUI.
-# Windows : dossier portable qui contient run_nvidia_gpu.bat et python_embeded.
-# Linux   : clone ou instance, par exemple /home/seb/ComfyUI
-#           ou /home/seb/ComfyUI-Installs/ComfyUI.
-# Vide = recherche automatique.
+# Windows portable : dossier qui contient run_nvidia_gpu.bat et python_embeded.
+# Comfy Desktop    : dossier de build (contient ComfyUI/main.py) ou dossier
+#                    ComfyUI lui-même (contient main.py).
+# Linux            : clone ou instance, par exemple /home/seb/ComfyUI
+#                    ou /home/seb/ComfyUI-Installs/ComfyUI.
+# Vide = recherche automatique (portable, puis builds Comfy Desktop).
 root = ""
 # Lanceur ComfyUI.
-# Windows : vide = <root>/run_nvidia_gpu.bat
-# Linux   : vide = <root>/main.py ou <root>/ComfyUI/main.py, avec [comfyui] python.
+# Windows portable : vide = <root>/run_nvidia_gpu.bat
+# Comfy Desktop    : laisser vide, avec manage = false.
+# Linux            : vide = <root>/main.py ou <root>/ComfyUI/main.py,
+#                    avec [comfyui] python.
 start_command = ""
 # Linux : ouvrir ComfyUI dans une fenêtre de terminal visible.
 # false = lancer en arrière-plan, sortie dans user/logs/comfyui.log.
@@ -64,9 +68,10 @@ open_console = true
 # Pour une VM sans GPU NVIDIA : extra_args = ["--cpu"]
 extra_args = []
 # Python de ComfyUI.
-# Windows : vide = <root>/python_embeded/python.exe (obligatoire pour le bridge).
-# Linux   : vide = <root>/.venv/bin/python, venv/bin/python, etc.
-#           Le bridge Linux utilise plutôt .venv/bin/python de StableCraft.
+# Windows portable : vide = <root>/python_embeded/python.exe (obligatoire pour le bridge).
+# Comfy Desktop    : <root>/ComfyUI/.venv/Scripts/python.exe
+# Linux            : vide = <root>/.venv/bin/python, venv/bin/python, etc.
+#                    Le bridge Linux utilise plutôt .venv/bin/python de StableCraft.
 python = ""
 # Dossier temporaire de ComfyUI. Les images StableCraft y sont écrites puis
 # supprimées après téléchargement, pour ne pas polluer le dossier output.

@@ -512,13 +512,16 @@ def comfyui_root(cfg: dict[str, Any]) -> Path | None:
                 root = python_path.parent.parent
                 if root.exists():
                     return root
-            # Linux venv: .../.venv/bin/python or .../venv/bin/python.
-            if (
-                python_path.parent.name in {"bin", "Scripts"}
-                and (python_path.parent.parent / "pyvenv.cfg").exists()
-            ):
+            # Linux/Windows venv: .../.venv/bin/python or .../.venv/Scripts/python.exe.
+            # Desktop stores the environment in <app>/.venv without always
+            # writing pyvenv.cfg, so accept the folder layout as well.
+            if python_path.parent.name in {"bin", "Scripts"}:
                 venv_root = python_path.parent.parent
-                for candidate in (venv_root, venv_root.parent, venv_root.parent.parent):
+                for candidate in (
+                    venv_root,
+                    venv_root.parent,
+                    venv_root.parent.parent,
+                ):
                     if (
                         (candidate / "main.py").exists()
                         or (candidate / "ComfyUI" / "main.py").exists()
@@ -538,6 +541,8 @@ def comfyui_root(cfg: dict[str, Any]) -> Path | None:
         return _AUTO_COMFY_ROOT
     _AUTO_COMFY_ROOT_DONE = True
     try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
         from launcher import find_comfyui  # noqa: PLC0415
 
         _start, _python, root, error = find_comfyui(cfg)

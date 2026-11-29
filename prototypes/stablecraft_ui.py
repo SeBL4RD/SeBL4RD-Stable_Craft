@@ -194,7 +194,7 @@ FALLBACK_SCHEDULERS = [
 
 DEFAULTS: dict[str, Any] = {
     "app": {
-        "language": "en",
+        "language": "auto",
         "default_profile": "flux3_klein",
         "sessions_dir": str(ROOT / "user" / "sessions"),
         "python_ui": "",
@@ -514,7 +514,7 @@ class StableCraftApp(tk.Tk):
             pass
         self.config_path = config_path
         self.cfg = load_config(config_path)
-        set_language(str(self.cfg.get("app", {}).get("language", "en")))
+        set_language(str(self.cfg.get("app", {}).get("language", "auto")))
         self.manifest = manifest()
         self.queue: queue.Queue[tuple[Any, ...]] = queue.Queue()
         self.stop_event = threading.Event()
@@ -5116,7 +5116,8 @@ class StableCraftApp(tk.Tk):
         )
         if not python or not Path(python).exists():
             return None, tr(
-                "Renseigne [comfyui] python dans config.toml avec le python_embeded de ComfyUI."
+                "Renseigne [comfyui] python dans config.toml avec le python de "
+                "ComfyUI (python_embeded ou .venv\\Scripts\\python.exe)."
             )
         return python, None
 

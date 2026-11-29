@@ -28,6 +28,9 @@ if not defined STABLECRAFT_PYTHON (
     echo.
     echo Python 3.11+ avec Tkinter est requis pour lancer StableCraft.
     echo.
+    echo Le Python embarque de ComfyUI ne peut pas etre utilise : c'est une
+    echo version "embeddable" sans Tkinter, et il ne faut rien y installer.
+    echo.
     echo Installe Python depuis https://www.python.org/downloads/
     echo et coche "Add python.exe to PATH" ainsi que "tcl/tk and IDLE".
     echo.
