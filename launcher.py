@@ -41,6 +41,7 @@ LAUNCH_SCRIPT = "StableCraft.bat" if os.name == "nt" else "./StableCraft.sh"
 sys.path.insert(0, str(ROOT / "prototypes"))
 from platform_support import (  # noqa: E402
     comfyui_app_dir,
+    comfyui_launcher,
     comfyui_manageable,
     comfyui_main,
     comfyui_python,
@@ -301,32 +302,27 @@ def find_comfyui(cfg: dict[str, Any]) -> tuple[Path | None, Path | None, Path | 
     root_value = str(section.get("root", "") or "")
     start_value = str(section.get("start_command", "") or "")
     python_value = str(section.get("python", "") or "")
-    manage = comfyui_manageable(cfg)
 
     root: Path | None = None
+    invalid: list[str] = []
     if root_value:
         root = as_path(root_value)
         if not root.exists():
-            if manage:
-                return None, None, None, f"[comfyui] root introuvable :\n{root}"
+            invalid.append(f"root introuvable : {root}")
             root = None
 
     start = as_path(start_value) if start_value else None
     if start is not None and not start.exists():
-        if manage:
-            return None, None, None, f"[comfyui] start_command introuvable :\n{start}"
+        invalid.append(f"start_command introuvable : {start}")
         start = None
     python = as_path(python_value) if python_value else comfyui_python(root, "")
     if python_value and (python is None or not python.exists()):
-        if manage:
-            return None, None, None, f"[comfyui] python introuvable :\n{python_value}"
+        invalid.append(f"python introuvable : {python_value}")
         python = None
 
     if os.name == "nt":
         if start is None and root is not None:
-            portable_launcher = root / "run_nvidia_gpu.bat"
-            if portable_launcher.exists():
-                start = portable_launcher
+            start = comfyui_launcher(root)
         if root is None and start is None:
             candidates = [
                 Path("F:/ComfyUI_windows_portable"),
@@ -341,9 +337,9 @@ def find_comfyui(cfg: dict[str, Any]) -> tuple[Path | None, Path | None, Path | 
             for candidate in candidates:
                 if not candidate.exists():
                     continue
-                candidate_start = candidate / "run_nvidia_gpu.bat"
+                candidate_start = comfyui_launcher(candidate)
                 candidate_python = candidate / "python_embeded/python.exe"
-                if candidate_start.exists() and candidate_python.exists():
+                if candidate_start is not None and candidate_python.exists():
                     root = candidate
                     start = candidate_start
                     python = candidate_python
@@ -357,6 +353,12 @@ def find_comfyui(cfg: dict[str, Any]) -> tuple[Path | None, Path | None, Path | 
                 if comfyui_app_dir(root) == build["app"]:
                     python = python or build["python"]
                     break
+        if (root is None or python is None) and invalid:
+            return None, None, None, (
+                "Chemins ComfyUI invalides dans config.toml :\n\n"
+                + "\n".join(invalid)
+                + "\n\nCorrige config.toml ou relance InstallStableCraft.bat."
+            )
         return start, python, root, None
 
     # Linux: no python_embeded and no run_nvidia_gpu.bat.
@@ -394,6 +396,12 @@ def find_comfyui(cfg: dict[str, Any]) -> tuple[Path | None, Path | None, Path | 
             if candidate is not None and candidate.exists():
                 start = candidate
                 break
+    if (root is None or python is None) and invalid:
+        return None, None, None, (
+            "Chemins ComfyUI invalides dans config.toml :\n\n"
+            + "\n".join(invalid)
+            + "\n\nCorrige config.toml ou relance install.sh."
+        )
     return start, python, root, None
 
 
@@ -654,6 +662,103 @@ def migrate_control_port(cfg: dict[str, Any]) -> None:
     log("control_port migré de 7878 vers 7990 (plage de ports exclue par Windows).")
 
 
+def _toml_path(value: Path | str) -> str:
+    return str(value).replace("\\", "/")
+
+
+def _same_config_path(value: object, path: Path | None) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return path is None
+    try:
+        return Path(text) == path
+    except (OSError, ValueError):
+        return False
+
+
+def write_comfyui_config(
+    path: Path,
+    *,
+    root: Path | None,
+    python: Path | None,
+    start: Path | None,
+    manage: bool,
+) -> bool:
+    """Update the [comfyui] paths in config.toml, keeping every comment."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    replacements = {
+        "root": f'root = "{_toml_path(root or "")}"',
+        "python": f'python = "{_toml_path(python or "")}"',
+        "start_command": f'start_command = "{_toml_path(start or "")}"',
+        "manage": f'manage = {"true" if manage else "false"}',
+    }
+    updated = text
+    for key, line in replacements.items():
+        pattern = rf"(?m)^\s*{re.escape(key)}\s*=.*$"
+        if re.search(pattern, updated):
+            updated = re.sub(pattern, lambda _m, line=line: line, updated, count=1)
+        else:
+            updated = re.sub(
+                r"(?m)^\[comfyui\]\s*$",
+                f"[comfyui]\n{line}",
+                updated,
+                count=1,
+            )
+    if updated == text:
+        return False
+    try:
+        path.write_text(updated, encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
+def heal_comfyui_config(
+    cfg: dict[str, Any],
+    start: Path | None,
+    python: Path | None,
+    root: Path | None,
+    *,
+    path: Path | None = None,
+) -> None:
+    """Persist detected ComfyUI paths so upgraded installs keep working.
+
+    Portable installs are rewritten explicitly; a Desktop/venv install gets
+    ``manage = false`` and an empty ``start_command`` because Desktop owns the
+    process.  Existing values are kept when they already match.
+    """
+    if os.name != "nt" or root is None or python is None:
+        return
+    section = cfg.setdefault("comfyui", {})
+    manage = bool(section.get("manage", True))
+    if start is None:
+        manage = False
+    if (
+        _same_config_path(section.get("root"), root)
+        and _same_config_path(section.get("python"), python)
+        and _same_config_path(section.get("start_command"), start)
+        and bool(section.get("manage", True)) == manage
+    ):
+        return
+    if not write_comfyui_config(
+        path or CONFIG_PATH,
+        root=root,
+        python=python,
+        start=start,
+        manage=manage,
+    ):
+        return
+    section["root"] = str(root)
+    section["python"] = str(python)
+    section["start_command"] = str(start or "")
+    section["manage"] = manage
+    mode = "portable" if start is not None else "externe (Desktop/venv)"
+    log(f"config.toml mis à jour : ComfyUI {mode} -> {root}")
+
+
 def main() -> int:
     set_windows_console_icon()
     USER_DIR.mkdir(parents=True, exist_ok=True)
@@ -679,6 +784,8 @@ def main() -> int:
     start_command, comfy_python, comfy_root, error = find_comfyui(cfg)
     if error:
         errors.append(error)
+    else:
+        heal_comfyui_config(cfg, start_command, comfy_python, comfy_root)
 
     _ui_python, ui_pythonw, error = find_ui_python(cfg)
     if error:

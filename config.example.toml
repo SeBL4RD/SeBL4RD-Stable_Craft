@@ -48,7 +48,8 @@ endpoint = "http://127.0.0.1:8188"
 #         StableCraft se contente de vérifier l'endpoint.
 manage = true
 # Dossier ComfyUI.
-# Windows portable : dossier qui contient run_nvidia_gpu.bat et python_embeded.
+# Windows portable : dossier qui contient python_embeded et un lanceur
+#                    run_*.bat (NVIDIA, AMD, Intel ou CPU).
 # Comfy Desktop    : dossier de build (contient ComfyUI/main.py) ou dossier
 #                    ComfyUI lui-même (contient main.py).
 # Linux            : clone ou instance, par exemple /home/seb/ComfyUI
@@ -56,7 +57,8 @@ manage = true
 # Vide = recherche automatique (portable, puis builds Comfy Desktop).
 root = ""
 # Lanceur ComfyUI.
-# Windows portable : vide = <root>/run_nvidia_gpu.bat
+# Windows portable : vide = <root>/run_*.bat (NVIDIA/AMD/Intel/CPU, choisi
+#                    automatiquement).
 # Comfy Desktop    : laisser vide, avec manage = false.
 # Linux            : vide = <root>/main.py ou <root>/ComfyUI/main.py,
 #                    avec [comfyui] python.
@@ -65,7 +67,7 @@ start_command = ""
 # false = lancer en arrière-plan, sortie dans user/logs/comfyui.log.
 open_console = true
 # Arguments supplémentaires passés à ComfyUI main.py.
-# Pour une VM sans GPU NVIDIA : extra_args = ["--cpu"]
+# Pour une VM sans GPU (ou pour forcer le CPU) : extra_args = ["--cpu"]
 extra_args = []
 # Python de ComfyUI.
 # Windows portable : vide = <root>/python_embeded/python.exe (obligatoire pour le bridge).

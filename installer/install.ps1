@@ -39,6 +39,9 @@ $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Split-Path -Parent $PSScriptRoot)).Path
 $ExampleConfig = Join-Path $Root "config.example.toml"
 $StableCraftBat = Join-Path $Root "StableCraft.bat"
+$script:OsLanguage = (
+    [System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName
+).ToLowerInvariant()
 $Launcher = Join-Path $Root "launcher.py"
 $Prototypes = Join-Path $Root "prototypes"
 $IconPath = Join-Path $PSScriptRoot "logo_full.ico"
@@ -124,6 +127,30 @@ function Get-ComfyRootForPython([string]$PythonPath) {
     return $null
 }
 
+function Find-ComfyLauncher([string]$RootValue) {
+    # GPU launchers always win: every portable build ships run_cpu.bat, so
+    # CPU is only used when no GPU launcher exists.
+    foreach ($name in @(
+        "run_nvidia_gpu.bat",
+        "run_amd_gpu.bat",
+        "run_intel_gpu.bat",
+        "run_gpu.bat"
+    )) {
+        $candidate = Join-Path $RootValue $name
+        if (Test-Path $candidate -PathType Leaf) { return (Resolve-Path $candidate).Path }
+    }
+    $candidates = Get-ChildItem -Path $RootValue -Filter "run_*.bat" -File -ErrorAction SilentlyContinue
+    foreach ($candidate in $candidates) {
+        if ($candidate.Name.ToLowerInvariant() -match "gpu|cuda|rocm|xpu") {
+            return $candidate.FullName
+        }
+    }
+    $cpu = Join-Path $RootValue "run_cpu.bat"
+    if (Test-Path $cpu -PathType Leaf) { return (Resolve-Path $cpu).Path }
+    if ($candidates) { return ($candidates | Select-Object -First 1).FullName }
+    return $null
+}
+
 function Resolve-ComfyInstall([string]$Value) {
     if (-not $Value) { return $null }
     $root = $null
@@ -136,8 +163,8 @@ function Resolve-ComfyInstall([string]$Value) {
         $root = Get-ComfyRootForPython $python
     }
     if (-not $root -or -not $python) { return $null }
-    $start = Join-Path $root "run_nvidia_gpu.bat"
-    if (-not (Test-Path $start)) { $start = "" }
+    $start = Find-ComfyLauncher $root
+    if (-not $start) { $start = "" }
     $kind = "external"
     if ($start) { $kind = "portable" }
     elseif ($python -match "\.venv[\\/]" -or $python -match "[\\/]venv[\\/]") { $kind = "desktop" }
@@ -251,6 +278,10 @@ function Set-ConfigPaths([string]$Text) {
     } else {
         # [^\r\n]* evite de capturer le CR de la fin de ligne.
         $text = $text -replace '(?m)^(default_profile\s*=[^\r\n]*)\r?$', ('$1' + "`r`nsessions_dir = `"$script:SessionsToml`"")
+    }
+    # Old configs defaulted to French; follow the OS language now.
+    if ($script:OsLanguage -ne "fr") {
+        $text = $text -replace '(?m)^\s*language\s*=\s*"fr"\s*$', 'language = "auto"'
     }
     # Securite : ne jamais laisser un CR isole dans le fichier final.
     $text = $text -replace "\r(?!`n)", ""

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shutil
 import subprocess
 import threading
 import urllib.request
@@ -88,6 +89,27 @@ def node_loaded(engine: CaptionEngine, cfg: dict[str, Any]) -> bool:
         return engine.node_class in data
     except Exception:  # noqa: BLE001
         return False
+
+
+def nvidia_gpu_present() -> bool:
+    """True when nvidia-smi sees at least one GPU.
+
+    The automatic vision wheel is a CUDA build; AMD/Intel users need a
+    backend-matched build to get GPU captioning (CPU fallback otherwise).
+    """
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return False
+    try:
+        result = subprocess.run(
+            [exe, "-L"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and "GPU" in result.stdout.upper()
 
 
 def vision_ok(cfg: dict[str, Any], *, refresh: bool = False) -> bool:
@@ -293,7 +315,9 @@ def install_vision(
         raise RuntimeError(
             "Le wheel vision automatique est prévu pour Windows x64 avec "
             f"Python 3.10–3.14 (ComfyUI utilise Python {major}.{minor}). "
-            "Suis le guide du node pour ta plateforme : "
+            "Sur Linux, AMD ou Intel, installe un build vision de "
+            "llama-cpp-python pour ton backend, ou utilise Florence-2. "
+            "Guide du node : "
             "https://github.com/1038lab/ComfyUI-QwenVL/blob/main/docs/"
             "LLAMA_CPP_PYTHON_VISION_INSTALL.md"
         )
@@ -363,8 +387,10 @@ def install_vision(
         clear_vision_cache()
         if not vision_ok(cfg, refresh=True):
             raise RuntimeError(
-                "Le wheel installé ne contient pas les handlers vision. "
-                "Consulte le guide d'installation du node."
+                "Le wheel installé ne charge pas les handlers vision. "
+                "Le backend fourni est un build CUDA (NVIDIA) ; sur AMD/Intel "
+                "ou CPU, installe un build llama-cpp-python vision adapté à "
+                "ton backend, ou utilise Florence-2."
             )
         return True
     finally:

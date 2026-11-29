@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import queue
 import threading
 import tkinter as tk
@@ -12,6 +13,7 @@ from caption_engines import ENGINES, ENGINE_BY_ID, CaptionEngine
 from caption_install import (
     engine_status,
     install_engine,
+    nvidia_gpu_present,
     restart_comfyui,
 )
 from i18n import tr
@@ -337,6 +339,18 @@ class CaptionManager(tk.Toplevel):
                     tr(
                         "• le modèle {size} Go",
                         size=f"{engine.download_size_gb:.1f}",
+                    )
+                )
+            if (
+                not status["vision"]
+                and os.name == "nt"
+                and not nvidia_gpu_present()
+            ):
+                lines.append(
+                    tr(
+                        "Aucun GPU NVIDIA détecté : le backend vision fourni "
+                        "est un wheel CUDA et tournera sur CPU (lent). Sur "
+                        "AMD/Intel, installe un build vision adapté."
                     )
                 )
             lines.append(

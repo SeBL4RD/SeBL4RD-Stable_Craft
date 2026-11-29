@@ -175,6 +175,16 @@ if [ ! -f config.toml ]; then
     sed -i 's/^manage = true/manage = false/' config.toml
 fi
 
+# Old installs defaulted to French; follow the OS language now.
+case "${LC_ALL:-${LANG:-}}" in
+    fr*) ;;
+    *)
+        if grep -q '^language = "fr"' config.toml 2>/dev/null; then
+            sed -i 's/^language = "fr"/language = "auto"/' config.toml
+        fi
+        ;;
+esac
+
 mkdir -p user/logs models
 chmod +x StableCraft.sh install.sh 2>/dev/null || true
 

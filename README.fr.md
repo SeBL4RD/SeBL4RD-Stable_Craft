@@ -59,12 +59,24 @@ numéro de version figé.
 ### Matériel
 
 - Windows 10/11 **x64**, ou Linux **x86_64**.
-- GPU **NVIDIA** seulement, pour le moment.
-- **12 Go de VRAM** testés sur RTX 3080 Ti ; 32 Go de RAM.
-- En dessous de 12 Go de VRAM, ce n'est pas validé aujourd'hui ; MOSS INT8 peut
-  passer en 12 Go avec l'offloading ComfyUI.
-- Sous Linux, AMD/ROCm peut fonctionner via ComfyUI mais n'est pas validé par
-  StableCraft.
+- **Indépendant du GPU** : StableCraft pilote ComfyUI, donc le support suit ton
+  build ComfyUI (NVIDIA/CUDA, AMD/ROCm, Intel Arc/XPU, CPU). C'est
+  validé sur **NVIDIA** avec **12 Go de VRAM** (RTX 3080 Ti) et 32 Go de RAM ;
+  en dessous de 12 Go ce n'est pas validé aujourd'hui (MOSS INT8 peut passer
+  avec l'offloading ComfyUI).
+- **AMD** : sous Linux, ROCm est la voie réaliste. Sous Windows, cela dépend du
+  build ROCm/DirectML de ComfyUI et n'est pas validé par StableCraft.
+- **Intel Arc et CPU** fonctionnent dans la mesure où ComfyUI fonctionne, mais ne
+  sont pas validés et sont plus lents.
+- Limites liées au matériel dans les workflows fournis :
+  - Le captioning GPU (CapRL/Qwen/JoyCaption) passe par un wheel CUDA 13.2 de
+    `llama-cpp-python` sous Windows x64 (NVIDIA avec un pilote récent). Sur
+    AMD/Intel, installe un build vision adapté à ton backend, ou fais tourner
+    sur CPU ; Florence-2 fonctionne partout.
+  - Les variantes **NVFP4** et ConvRot INT4 de MiniMax H3 sont orientées NVIDIA ;
+    utilise INT8 / W4A8 sur les autres GPU.
+  - Les profils GGUF nécessitent un build ComfyUI-GGUF / llama.cpp compatible
+    avec ton backend.
 
 ### Logiciel
 
@@ -183,6 +195,13 @@ captioning. Les modèles téléchargés par StableCraft vont dans son dossier
 `models\` et restent visibles via `extra_model_paths.yaml` ; les modèles
 partagés de Desktop ne sont pas touchés.
 
+**Les installations existantes** sont réparées automatiquement : si les chemins
+de `config.toml` sont vides ou pointent vers une installation absente, le
+lanceur détecte le build Desktop au démarrage et réécrit `[comfyui]` une fois
+(`manage = false`, `start_command = ""`), sans réinstallation. Relancer
+l'installateur met aussi ces chemins à jour, et migre un ancien
+`language = "fr"` vers `"auto"` si l'OS n'est pas français.
+
 ### Installation Linux
 
 Debian/Ubuntu, Fedora/RHEL et Arch sont pris en charge. Sous Linux, StableCraft utilise
@@ -237,7 +256,7 @@ python = "/home/seb/ComfyUI-Installs/ComfyUI/.venv/bin/python"
 start_command = ""
 # Ouvrir un terminal visible pour ComfyUI (sinon sortie dans le log).
 open_console = true
-# Arguments supplémentaires pour main.py. Sur une VM sans CUDA :
+# Arguments supplémentaires pour main.py. Sur une VM sans GPU, ou pour forcer le CPU :
 # extra_args = ["--cpu"]
 extra_args = []
 ```
@@ -362,6 +381,10 @@ calque courant ni au workflow de génération, et le gestionnaire
   prompt SD, tags booru et critique d'art. Florence garde Description / Prompt
   mixte / Tags. Si une passe « tags » renvoie de la prose, le texte est conservé
   comme description et signalé.
+- Le captioning GPU de CapRL/Qwen/JoyCaption utilise le wheel vision CUDA 13.2
+  sous Windows x64 (NVIDIA, pilote récent). Sur AMD/Intel, installe un build
+  vision `llama-cpp-python` adapté à ton backend ou utilise le CPU ; Florence-2
+  fonctionne partout.
 - Le résultat est modifiable et peut remplacer ou compléter le prompt principal.
 - Chaque moteur est déchargé après l'analyse. Si ComfyUI a dû libérer de la
   VRAM, le modèle de génération se recharge à la génération suivante.

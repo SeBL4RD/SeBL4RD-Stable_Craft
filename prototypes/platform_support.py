@@ -126,6 +126,38 @@ def _desktop_build_from_base(
     return None
 
 
+def comfyui_launcher(root: Path | None) -> Path | None:
+    """Find the portable Windows launcher for any GPU vendor (or CPU).
+
+    GPU launchers always win: ``run_cpu.bat`` is present in every portable
+    build, so it is only used when no GPU launcher exists.
+    """
+    if not IS_WINDOWS or root is None:
+        return None
+    preferred = (
+        "run_nvidia_gpu.bat",
+        "run_amd_gpu.bat",
+        "run_intel_gpu.bat",
+        "run_gpu.bat",
+    )
+    for name in preferred:
+        candidate = root / name
+        if candidate.is_file():
+            return candidate
+    try:
+        candidates = sorted(root.glob("run_*.bat"))
+    except OSError:
+        return None
+    for candidate in candidates:
+        lowered = candidate.name.lower()
+        if any(tag in lowered for tag in ("gpu", "cuda", "rocm", "xpu")):
+            return candidate
+    cpu = root / "run_cpu.bat"
+    if cpu.is_file():
+        return cpu
+    return candidates[0] if candidates else None
+
+
 def desktop_builds() -> list[dict[str, Any]]:
     """Locate ComfyUI Desktop builds (Standalone, adopted, legacy folders).
 

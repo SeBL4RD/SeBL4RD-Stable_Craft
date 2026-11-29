@@ -965,6 +965,11 @@ EN: dict[str, str] = {
     "ComfyUI devra être redémarré depuis Desktop. Continuer ?": (
         "ComfyUI will have to be restarted from Desktop. Continue?"
     ),
+    "Aucun GPU NVIDIA détecté : le backend vision fourni est un wheel CUDA et tournera sur CPU (lent). Sur AMD/Intel, installe un build vision adapté.": (
+        "No NVIDIA GPU detected: the bundled vision backend is a CUDA wheel "
+        "and will run on CPU (slow). On AMD/Intel, install a backend-matched "
+        "vision build."
+    ),
     "ComfyUI est géré par Comfy Desktop. Redémarre le build depuis Desktop.": (
         "ComfyUI is managed by Comfy Desktop. Restart the build from Desktop."
     ),

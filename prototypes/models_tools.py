@@ -25,6 +25,7 @@ from app_meta import APP_VERSION
 from platform_support import (
     IS_WINDOWS,
     comfyui_app_dir,
+    comfyui_launcher,
     comfyui_manageable,
     comfyui_python,
     start_comfyui_process,
@@ -767,9 +768,9 @@ def start_comfyui(cfg: dict[str, Any]) -> subprocess.Popen[Any]:
     if root is None:
         raise RuntimeError("Dossier ComfyUI introuvable.")
     start_value = str(section.get("start_command", "") or "")
-    command = Path(start_value) if start_value else root / "run_nvidia_gpu.bat"
-    if not command.exists():
-        raise RuntimeError(f"Lanceur ComfyUI introuvable : {command}")
+    command = Path(start_value) if start_value else comfyui_launcher(root)
+    if command is None or not command.exists():
+        raise RuntimeError(f"Lanceur ComfyUI introuvable : {command or root}")
 
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
