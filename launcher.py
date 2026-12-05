@@ -471,6 +471,18 @@ def comfyui_launch_command(start_command: Path, cfg: dict[str, Any]) -> Path:
                     f"ComfyUI : port {current} du lanceur remplacé par {port} "
                     f"([comfyui] endpoint)."
                 )
+        extra = section.get("extra_args", [])
+        if isinstance(extra, str):
+            extra_args = shlex.split(extra)
+        elif isinstance(extra, (list, tuple)):
+            extra_args = [str(value) for value in extra]
+        else:
+            extra_args = []
+        if extra_args:
+            # Windows ignored [comfyui] extra_args until 2026-11: the launch
+            # wrapper only added the port. Append them to the main.py line.
+            additions.append(subprocess.list2cmdline(extra_args))
+            log("ComfyUI : arguments supplémentaires : " + " ".join(extra_args))
         if additions:
             lines[index] = f"{content} {' '.join(additions)}{newline}"
             changed = True

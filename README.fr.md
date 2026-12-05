@@ -108,6 +108,17 @@ Notes :
 - **Krea 2 EDIT est expérimental** ; préférez **General Edit** (base + LoRA) pour
   l'édition générale et **Identity Edit** pour les personnages. En T2I, General Edit
   utilise la base seule.
+- **Krea 2 `ref_boost > 1`** construit un biais d'attention `[L,L]` complet.
+  StableCraft logue un avertissement au-delà de ~4096 tokens ; à 1440x2560
+  (~29k tokens) c'est très lent et il faut ~1,7 Go de VRAM en plus. Mets
+  `ref_boost = 1.0` pour le désactiver.
+- **Krea 2 conserve la résolution de ta sélection** (aucun downscale
+  automatique). Au-delà de ~1 MP sur 12 Go, le premier step peut prendre
+  plusieurs minutes et ComfyUI peut paginer en mémoire partagée. Pour garder la
+  résolution : `ref_boost = 1.0`, active SageAttention
+  (`extra_args = ["--use-sage-attention"]`) et/ou réserve de la VRAM
+  (`extra_args = ["--vram-headroom", "2"]`), ou utilise un quant Krea 2 plus
+  petit.
 - Le GGUF `Qwen3VL-4B-Instruct-Q4_K_M.gguf` testé n'est compatible ni avec FLUX.3 ni
   avec Krea 2 ; utilisez le FP8.
 - Qwen Image 2.1 utilise un VAE dédié et un text encoder Qwen3-VL-8B. W4A8 est la

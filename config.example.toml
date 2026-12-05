@@ -68,6 +68,9 @@ start_command = ""
 open_console = true
 # Arguments supplémentaires passés à ComfyUI main.py.
 # Pour une VM sans GPU (ou pour forcer le CPU) : extra_args = ["--cpu"]
+# VRAM juste / grosses images : extra_args = ["--vram-headroom", "2"]
+# SageAttention installé : extra_args = ["--use-sage-attention"]
+# Combinables : ["--use-sage-attention", "--vram-headroom", "2"]
 extra_args = []
 # Python de ComfyUI.
 # Windows portable : vide = <root>/python_embeded/python.exe (obligatoire pour le bridge).
@@ -126,6 +129,9 @@ feather = 10
 
 # Base officielle + LoRA General Edit : recommandé pour l'édition générale.
 # T2I utilise la base seule, sans le LoRA.
+# ref_boost > 1 = référence plus fidèle, mais biais d'attention [L,L] complet.
+# Au-delà de ~4096 tokens, StableCraft logue un avertissement : c'est très lent
+# et gourmand en VRAM ; mets 1.0 pour le désactiver.
 [profiles.krea2_general_edit]
 enabled = true
 # unet = "F:/.../krea2_turbo_fp8_scaled.safetensors"

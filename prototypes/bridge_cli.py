@@ -476,6 +476,33 @@ def fit_generation_size(
     return gen_w, gen_h
 
 
+KREA2_MAX_BOOST_TOKENS = 4096
+
+
+def krea2_ref_boost_for_size(
+    ref_boost: float, width: int, height: int, *, refs: int = 1
+) -> float:
+    """Warn when Krea 2's ref_boost becomes a VRAM/attention trap.
+
+    >1 builds a full [L,L] attention bias. Krea2 uses 16 px per token
+    (VAE/8 then patch/2): a 1440x2560 edit is a 90x160 grid per image (~29k
+    tokens with one reference), which forces attention off the flash path and
+    can stall or OOM on a 12 GB card. The value is left untouched: the user
+    owns the resolution/VRAM trade-off.
+    """
+    if ref_boost <= 1.0:
+        return ref_boost
+    tokens = max(1, width // 16) * max(1, height // 16) * (1 + max(1, refs))
+    if tokens > KREA2_MAX_BOOST_TOKENS:
+        print(
+            f"WARNING: ref_boost={ref_boost:g} on {width}x{height} means a "
+            f"{tokens}-token sequence and a full attention bias. This is very "
+            "slow and needs extra VRAM; set ref_boost=1.0 to disable it.",
+            flush=True,
+        )
+    return ref_boost
+
+
 def minimax_generation_size(width: int, height: int) -> tuple[int, int]:
     """Size for MiniMax H3 Image: 4x the crop area, clamped to 4-16 MP.
 
@@ -508,7 +535,7 @@ def build_workflow(
     width: int,
     height: int,
     prefix: str,
-    ref_boost: float = 4.0,
+    ref_boost: float = 1.0,
     grounding_px: int = 768,
     reference_image: str | None = None,
     mode: str = "edit",
@@ -765,7 +792,9 @@ def build_workflow(
                                 "source_image": ["4", 0],
                                 "vae": ["3", 0],
                                 "target_latent": ["6", 0],
-                                "ref_boost": ref_boost,
+                                "ref_boost": krea2_ref_boost_for_size(
+                                    ref_boost, width, height
+                                ),
                                 "fit_mode": "fit",
                                 "ref_position": "aligned (trained)",
                                 "ref_position_a": "aligned (trained)",
@@ -1278,7 +1307,12 @@ def build_workflow(
                         "source_latent": ["5", 0],
                         "vae": ["3", 0],
                         "source_image": ["4", 0],
-                        "ref_boost": ref_boost,
+                        "ref_boost": krea2_ref_boost_for_size(
+                            ref_boost,
+                            width,
+                            height,
+                            refs=2 if reference_image else 1,
+                        ),
                         "fit_mode": "fit",
                         "target_latent": ["6", 0],
                     },
