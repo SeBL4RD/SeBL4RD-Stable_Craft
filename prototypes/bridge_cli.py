@@ -34,6 +34,7 @@ import random
 import re
 import shutil
 import sys
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -63,7 +64,20 @@ from xyz_plot import compose_plot  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
-KREA_PROFILES = {"krea2_edit", "krea2_general_edit"}
+KREA_PROFILES = {"krea2_edit", "krea2_general_edit", "krea2_turbo"}
+IMG2IMG_PROFILES = KREA_PROFILES
+KREA2_TURBO_PROFILE = "krea2_turbo"
+KREA2_POSE_LORA = "Krea2\\krea2_turbo_openpose_controlnet.safetensors"
+QWEN_POSE_INSTRUCTION = (
+    "Image 1 is an OpenPose skeleton. Generate the subject in exactly that body "
+    "pose. Ignore the black background and the stick-figure appearance; the "
+    "prompt defines identity, clothing, lighting and scene.\n\n"
+)
+QWEN_EDIT_POSE_INSTRUCTION = (
+    "Image 1 is the scene to edit. Image 2 is an OpenPose skeleton: apply that "
+    "body pose to the subject while keeping image 1's scene, lighting and "
+    "identity unchanged.\n\n"
+)
 QWEN_PROFILE = "qwen_image_21"
 MOSS_PROFILE = "moss_image_sft"
 MINIMAX_PROFILE = "minimax_h3_image"
@@ -503,6 +517,50 @@ def krea2_ref_boost_for_size(
     return ref_boost
 
 
+POSE_CONTROL_MAX_SIDE = 1024
+
+
+def fit_pose_to_target(
+    source: Path, width: int, height: int, out_dir: Path | None = None
+) -> Path:
+    """Pad (never stretch) a pose skeleton to the target aspect ratio.
+
+    A 768x512 skeleton used for a 1024x1024 crop gives the Control-LoRA a
+    reference latent with a different grid; it produces broken anatomy.  The
+    target aspect is kept and the skeleton is centered on black.
+    """
+    from PIL import Image  # noqa: PLC0415 - only needed by the bridge
+
+    source = Path(source)
+    width = max(1, int(width))
+    height = max(1, int(height))
+    if width >= height:
+        box_w = POSE_CONTROL_MAX_SIDE
+        box_h = max(64, round(height * POSE_CONTROL_MAX_SIDE / width))
+    else:
+        box_h = POSE_CONTROL_MAX_SIDE
+        box_w = max(64, round(width * POSE_CONTROL_MAX_SIDE / height))
+    box_w = max(64, (box_w // 8) * 8)
+    box_h = max(64, (box_h // 8) * 8)
+    with Image.open(source) as opened:
+        image = opened.convert("RGB")
+        source_ratio = image.width / max(1, image.height)
+        target_ratio = width / height
+        if abs(source_ratio - target_ratio) <= 0.01:
+            return source
+        scale = min(box_w / image.width, box_h / image.height)
+        new_w = max(1, round(image.width * scale))
+        new_h = max(1, round(image.height * scale))
+        resized = image.resize((new_w, new_h), Image.LANCZOS)
+        canvas = Image.new("RGB", (box_w, box_h), (0, 0, 0))
+        canvas.paste(resized, ((box_w - new_w) // 2, (box_h - new_h) // 2))
+        directory = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / f"stablecraft_pose_fit_{time.time_ns()}.png"
+        canvas.save(target, "PNG")
+        return target
+
+
 def minimax_generation_size(width: int, height: int) -> tuple[int, int]:
     """Size for MiniMax H3 Image: 4x the crop area, clamped to 4-16 MP.
 
@@ -538,17 +596,20 @@ def build_workflow(
     ref_boost: float = 1.0,
     grounding_px: int = 768,
     reference_image: str | None = None,
+    pose_image: str | None = None,
+    pose_lora: str | None = None,
+    pose_strength: float = 1.0,
     mode: str = "edit",
     lora: str | None = None,
     lora_strength: float = 1.0,
     loras: list[tuple[str, float]] | None = None,
 ) -> dict[str, Any]:
-    if mode not in {"edit", "t2i"}:
+    if mode not in {"edit", "t2i", "img2img"}:
         raise ComfyError(f"unknown generation mode {mode!r}")
-    if mode == "edit" and not image_name:
-        raise ComfyError("le mode EDIT nécessite une image source")
+    if mode in {"edit", "img2img"} and not image_name:
+        raise ComfyError("le mode EDIT/IMG2IMG nécessite une image source")
     denoise = max(0.0, min(1.0, float(denoise)))
-    if mode != "edit" or profile not in DENOISE_PROFILES:
+    if mode == "t2i" or (mode == "edit" and profile not in DENOISE_PROFILES):
         denoise = 1.0
     if profile == MINIMAX_PROFILE:
         # The checkpoint ships six fused PDD output heads with a fixed sigma
@@ -589,6 +650,159 @@ def build_workflow(
         for name, strength in loras or []:
             add_lora(name, strength)
         return workflow, model
+
+    # ------------------------------------------------------------------
+    # Krea 2 Turbo + OpenPose LoRA. This is the ai-toolkit/Ostris Edit path:
+    # the skeleton is an image reference, the model patch consumes its
+    # latents at timestep 0, and the pose LoRA is applied after the patch.
+    # Pose control is currently disabled for Krea 2 Turbo (unreliable on
+    # complex poses), so this branch is dormant unless re-enabled.
+    # ------------------------------------------------------------------
+    if pose_image and profile == KREA2_TURBO_PROFILE:
+        workflow, model = start()
+        pose_lora_name = (pose_lora or KREA2_POSE_LORA).replace("/", "\\")
+        workflow["20"] = {
+            "class_type": "Krea2OstrisEditModelPatch",
+            "inputs": {"model": model, "kv_cache": True},
+        }
+        model = ["20", 0]
+        workflow["21"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": model,
+                "lora_name": pose_lora_name,
+                "strength_model": max(0.0, min(2.0, float(pose_strength))),
+            },
+        }
+        model = ["21", 0]
+        workflow.update(
+            {
+                "22": {
+                    "class_type": "CLIPLoader",
+                    "inputs": {"clip_name": text_encoder, "type": "krea2"},
+                },
+                "23": {"class_type": "VAELoader", "inputs": {"vae_name": vae}},
+                "24": {"class_type": "LoadImage", "inputs": {"image": pose_image}},
+                "25": {
+                    "class_type": "TextEncodeKrea2OstrisEdit",
+                    "inputs": {
+                        "clip": ["22", 0],
+                        "prompt": prompt,
+                        "vae": ["23", 0],
+                        "image1": ["24", 0],
+                    },
+                },
+                "26": {
+                    "class_type": "TextEncodeKrea2OstrisEdit",
+                    "inputs": {
+                        "clip": ["22", 0],
+                        "prompt": negative,
+                        "vae": ["23", 0],
+                        "image1": ["24", 0],
+                    },
+                },
+                "27": {
+                    "class_type": "FluxKontextMultiReferenceLatentMethod",
+                    "inputs": {
+                        "conditioning": ["25", 0],
+                        "reference_latents_method": "index_timestep_zero",
+                    },
+                },
+                "28": {
+                    "class_type": "FluxKontextMultiReferenceLatentMethod",
+                    "inputs": {
+                        "conditioning": ["26", 0],
+                        "reference_latents_method": "index_timestep_zero",
+                    },
+                },
+                "29": {
+                    "class_type": "EmptyLatentImage",
+                    "inputs": {"width": width, "height": height, "batch_size": 1},
+                },
+                "30": {
+                    "class_type": "KSampler",
+                    "inputs": {
+                        "model": model,
+                        "seed": seed,
+                        "steps": steps,
+                        "cfg": cfg,
+                        "sampler_name": sampler,
+                        "scheduler": scheduler,
+                        "positive": ["27", 0],
+                        "negative": ["28", 0],
+                        "latent_image": ["29", 0],
+                        "denoise": 1.0,
+                    },
+                },
+                "31": {
+                    "class_type": "VAEDecode",
+                    "inputs": {"samples": ["30", 0], "vae": ["23", 0]},
+                },
+                "32": {
+                    "class_type": "PreviewImage",
+                    "inputs": {"images": ["31", 0]},
+                },
+            }
+        )
+        return workflow
+
+    # ------------------------------------------------------------------
+    # Fast img2img: the source crop is VAE-encoded and sampled directly with
+    # a partial denoise.  No reference/edit latent is injected, so it is much
+    # cheaper than the Krea 2 EDIT path at high resolution.
+    # ------------------------------------------------------------------
+    if mode == "img2img":
+        if profile not in IMG2IMG_PROFILES:
+            raise ComfyError(
+                f"Le mode IMG2IMG n'est pas disponible pour le profil {profile}."
+            )
+        workflow, model = start(apply_lora=profile == "krea2_general_edit")
+        workflow.update(
+            {
+                "2": {
+                    "class_type": "CLIPLoader",
+                    "inputs": {"clip_name": text_encoder, "type": "krea2"},
+                },
+                "3": {"class_type": "VAELoader", "inputs": {"vae_name": vae}},
+                "4": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+                "5": {
+                    "class_type": "VAEEncode",
+                    "inputs": {"pixels": ["4", 0], "vae": ["3", 0]},
+                },
+                "6": {
+                    "class_type": "CLIPTextEncode",
+                    "inputs": {"clip": ["2", 0], "text": prompt},
+                },
+                "7": {
+                    "class_type": "CLIPTextEncode",
+                    "inputs": {"clip": ["2", 0], "text": negative},
+                },
+                "8": {
+                    "class_type": "KSampler",
+                    "inputs": {
+                        "model": model,
+                        "seed": seed,
+                        "steps": steps,
+                        "cfg": cfg,
+                        "sampler_name": sampler,
+                        "scheduler": scheduler,
+                        "positive": ["6", 0],
+                        "negative": ["7", 0],
+                        "latent_image": ["5", 0],
+                        "denoise": denoise,
+                    },
+                },
+                "9": {
+                    "class_type": "VAEDecode",
+                    "inputs": {"samples": ["8", 0], "vae": ["3", 0]},
+                },
+                "10": {
+                    "class_type": "PreviewImage",
+                    "inputs": {"images": ["9", 0]},
+                },
+            }
+        )
+        return workflow
 
     # ------------------------------------------------------------------
     # Text-to-image: no scene image, but the same crop-sized canvas. The
@@ -901,11 +1115,18 @@ def build_workflow(
             return workflow
 
         if profile == QWEN_PROFILE:
-            qwen_prompt = (
-                f"{QWEN_T2I_REFERENCE_INSTRUCTION}{prompt}"
-                if reference_image
-                else prompt
-            )
+            if pose_image:
+                qwen_prompt = f"{QWEN_POSE_INSTRUCTION}{prompt}"
+                if reference_image:
+                    qwen_prompt = (
+                        f"{QWEN_POSE_INSTRUCTION}"
+                        "Image 2 is a character/style reference for the subject.\n\n"
+                        f"{prompt}"
+                    )
+            elif reference_image:
+                qwen_prompt = f"{QWEN_T2I_REFERENCE_INSTRUCTION}{prompt}"
+            else:
+                qwen_prompt = prompt
             gen_w, gen_h = fit_generation_size(width, height)
             workflow, model = start()
             workflow.update(
@@ -969,17 +1190,24 @@ def build_workflow(
                     },
                 }
             )
+            image_inputs: dict[str, Any] = {}
+            if pose_image:
+                workflow["11"] = {
+                    "class_type": "LoadImage",
+                    "inputs": {"image": pose_image},
+                }
+                image_inputs["images.image_1"] = ["11", 0]
             if reference_image:
                 workflow["10"] = {
                     "class_type": "LoadImage",
                     "inputs": {"image": reference_image},
                 }
-                workflow["4"]["inputs"].update(
-                    {
-                        "vae": ["3", 0],
-                        "images.image_1": ["10", 0],
-                    }
-                )
+                image_inputs["images.image_2" if pose_image else "images.image_1"] = [
+                    "10",
+                    0,
+                ]
+            if image_inputs:
+                workflow["4"]["inputs"].update({"vae": ["3", 0], **image_inputs})
             return workflow
 
         if profile == MINIMAX_PROFILE:
@@ -1385,7 +1613,18 @@ def build_workflow(
         return workflow
 
     if profile == QWEN_PROFILE:
-        qwen_prompt = f"{QWEN_REFERENCE_INSTRUCTION}{prompt}" if reference_image else prompt
+        if pose_image:
+            qwen_prompt = f"{QWEN_EDIT_POSE_INSTRUCTION}{prompt}"
+            if reference_image:
+                qwen_prompt = (
+                    f"{QWEN_EDIT_POSE_INSTRUCTION}"
+                    "Image 3 is a character/style reference for the subject.\n\n"
+                    f"{prompt}"
+                )
+        elif reference_image:
+            qwen_prompt = f"{QWEN_REFERENCE_INSTRUCTION}{prompt}"
+        else:
+            qwen_prompt = prompt
         workflow, model = start()
         workflow.update(
             {
@@ -1435,12 +1674,20 @@ def build_workflow(
                 },
             }
         )
+        if pose_image:
+            workflow["11"] = {
+                "class_type": "LoadImage",
+                "inputs": {"image": pose_image},
+            }
+            workflow["5"]["inputs"]["images.image_2"] = ["11", 0]
         if reference_image:
             workflow["10"] = {
                 "class_type": "LoadImage",
                 "inputs": {"image": reference_image},
             }
-            workflow["5"]["inputs"]["images.image_2"] = ["10", 0]
+            workflow["5"]["inputs"][
+                "images.image_3" if pose_image else "images.image_2"
+            ] = ["10", 0]
         return workflow
 
     if profile == MINIMAX_PROFILE:
@@ -1637,6 +1884,30 @@ def compute_crop(
     return x0, y0, cw, ch
 
 
+def cover_rect(
+    crop: list[int] | tuple[int, int, int, int],
+    selection: list[int] | tuple[int, int, int, int],
+) -> tuple[int, int, int, int] | None:
+    """Return the rectangle needed to cover both the crop and the selection.
+
+    ``compute_crop`` rounds to a multiple of 16, which can leave a few pixels
+    of the selection uncovered when the document edge itself is not aligned
+    (a 1366 px wide canvas becomes a 1360 px crop).  The generated layer is then
+    composited at the crop offset and a blank column remains at the document
+    edge.  Stretching the result over the union avoids that gap; the change is
+    at most 15 px, so it is invisible in practice.
+    """
+    x0, y0, cw, ch = (int(v) for v in crop)
+    sx, sy, sw, sh = (int(v) for v in selection)
+    ux0 = min(x0, sx)
+    uy0 = min(y0, sy)
+    ux1 = max(x0 + cw, sx + sw)
+    uy1 = max(y0 + ch, sy + sh)
+    if (ux0, uy0, ux1 - ux0, uy1 - uy0) == (x0, y0, cw, ch):
+        return None
+    return ux0, uy0, ux1 - ux0, uy1 - uy0
+
+
 # ---------------------------------------------------------------------------
 # Main flow
 # ---------------------------------------------------------------------------
@@ -1686,6 +1957,42 @@ def session_reference_path(
     if not isinstance(reference, dict) or not reference.get("enabled", True):
         return None
     relative = reference.get("image") or "reference.png"
+    path = store.directory(str(sdata["id"])) / str(relative)
+    return path if path.exists() else None
+
+
+def store_pose(
+    store: SessionStore,
+    sdata: dict[str, Any],
+    source: Path,
+    display_name: str | None = None,
+) -> Path:
+    source = as_path(str(source))
+    if not source.exists():
+        raise ControlError(f"image de pose introuvable : {source}")
+    directory = store.directory(str(sdata["id"]))
+    image_path = directory / "pose.png"
+    thumb_path = directory / "pose_thumb.png"
+    info = normalize_reference(source, image_path, thumb_path)
+    sdata["pose"] = {
+        "image": "pose.png",
+        "thumb": "pose_thumb.png",
+        "name": display_name or source.name,
+        "enabled": True,
+        "width": info.get("width"),
+        "height": info.get("height"),
+    }
+    store.save(sdata)
+    return image_path
+
+
+def session_pose_path(
+    store: SessionStore, sdata: dict[str, Any]
+) -> Path | None:
+    pose = sdata.get("pose")
+    if not isinstance(pose, dict):
+        return None
+    relative = pose.get("image") or "pose.png"
     path = store.directory(str(sdata["id"])) / str(relative)
     return path if path.exists() else None
 
@@ -1935,10 +2242,24 @@ def apply_session_result(
     if not load_mask_selection(control, ctx, store, sdata, orig_index):
         raise ControlError("impossible de recharger le masque de la session")
 
-    result_rel = rel_to_root(ctx, result_path)
+    # A crop rounded down to a multiple of 16 can miss the last pixels of a
+    # selection that touches a non-aligned document edge.  Stretch the result
+    # over the union so the applied layer fills the selection completely.
+    apply_path = result_path
+    cover = cover_rect(crop, sdata.get("selection") or crop)
+    if cover is not None:
+        with Image.open(result_path) as opened:
+            fitted = opened.convert("RGB").resize(
+                (cover[2], cover[3]), Image.LANCZOS
+            )
+        apply_path = result_path.with_name(result_path.stem + "_cover.png")
+        fitted.save(apply_path)
+        crop = list(cover)
+
+    result_rel = rel_to_root(ctx, apply_path)
     control.open(result_rel)
     ui = control.request("ui.inspect")
-    result_docs = [d for d in ui["session"]["documents"] if d["name"] == result_path.name]
+    result_docs = [d for d in ui["session"]["documents"] if d["name"] == apply_path.name]
     if not result_docs:
         raise ControlError("le document de résultat n'est pas ouvert")
     result_doc = int(result_docs[-1]["index"])
@@ -1991,6 +2312,11 @@ def apply_session_result(
             pass
 
     control.close_quietly(result_doc)
+    if apply_path != result_path:
+        try:
+            apply_path.unlink()
+        except OSError:
+            pass
     control.activate(orig_index)
     return new_layer
 
@@ -2298,9 +2624,12 @@ def comfy_generate(
     negative: str,
     seed: int,
     reference_path: Path | None = None,
+    pose_path: Path | None = None,
     *,
     uploaded_image: str | None = None,
     uploaded_reference: str | None = None,
+    uploaded_pose: str | None = None,
+    pose_strength: float = 1.0,
     progress: ComfyProgress | None = None,
     progress_scope: str = "generate",
     progress_index: int = 0,
@@ -2317,9 +2646,17 @@ def comfy_generate(
     comfy.require(unet_loader_for(ctx["unet"]), "unet_name", ctx["unet"])
     comfy.require(clip_loader_for(ctx["text_encoder"]), "clip_name", ctx["text_encoder"])
     comfy.require("VAELoader", "vae_name", ctx["vae"])
-    if profile in KREA_PROFILES and (
-        mode == "edit" or reference_path is not None
-    ):
+    krea2_pose = bool(pose_path and profile == KREA2_TURBO_PROFILE)
+    if krea2_pose:
+        comfy.require_node("Krea2OstrisEditModelPatch")
+        comfy.require_node("TextEncodeKrea2OstrisEdit")
+        comfy.require_node("FluxKontextMultiReferenceLatentMethod")
+        comfy.require(
+            "LoraLoaderModelOnly",
+            "lora_name",
+            str(ctx.get("pose_lora") or KREA2_POSE_LORA),
+        )
+    elif profile in KREA_PROFILES and mode == "edit":
         comfy.require_node("Krea2EditModelPatch")
         comfy.require_node("Krea2EditGroundedEncode")
         comfy.require_node("EmptySD3LatentImage")
@@ -2336,15 +2673,19 @@ def comfy_generate(
                 "run update\\update_comfyui_stable.bat and restart."
             ),
         )
-    if mode == "edit" and ctx.get("lora"):
+    if mode in {"edit", "img2img"} and ctx.get("lora"):
         comfy.require("LoraLoaderModelOnly", "lora_name", ctx["lora"])
+    if mode == "img2img" and reference_path is not None:
+        raise ComfyError("Le mode IMG2IMG n'utilise pas d'image de référence.")
+    if mode == "img2img" and pose_path is not None:
+        raise ComfyError("Le mode IMG2IMG n'utilise pas de pose.")
     if reference_path is not None and profile not in REFERENCE_PROFILES:
         raise ComfyError(
             f"L'image de référence n'est pas disponible pour le profil {profile}."
         )
 
     uploaded = uploaded_image
-    if mode == "edit" and not uploaded:
+    if mode in {"edit", "img2img"} and not uploaded:
         uploaded = comfy.upload(image_path, f"stablecraft_{time.time_ns()}.png")
     reference_name = uploaded_reference
     if reference_path is not None and not reference_name:
@@ -2353,6 +2694,20 @@ def comfy_generate(
         )
     if reference_path is None:
         reference_name = None
+    if pose_path is not None and profile not in {QWEN_PROFILE}:
+        raise ComfyError(
+            f"Le contrôle de pose n'est pas disponible pour le profil {profile}."
+        )
+    pose_name = uploaded_pose
+    if pose_path is not None and not pose_name:
+        fitted_pose = fit_pose_to_target(
+            pose_path, width, height, comfy.temp_dir
+        )
+        pose_name = comfy.upload(
+            fitted_pose, f"stablecraft_pose_{time.time_ns()}.png"
+        )
+    if pose_path is None:
+        pose_name = None
     workflow = build_workflow(
         profile,
         image_name=uploaded,
@@ -2373,6 +2728,9 @@ def comfy_generate(
         ref_boost=ctx["ref_boost"],
         grounding_px=ctx["grounding_px"],
         reference_image=reference_name,
+        pose_image=pose_name,
+        pose_lora=ctx.get("pose_lora"),
+        pose_strength=pose_strength,
         mode=mode,
         lora=ctx.get("lora"),
         lora_strength=float(ctx.get("lora_strength", 1.0)),
@@ -2475,6 +2833,10 @@ def run_session_generate(ctx: dict[str, Any]) -> None:
 
         reference_path: Path | None = None
         if args.reference:
+            if ctx["mode"] == "img2img":
+                raise SystemExit(
+                    "Le mode IMG2IMG n'utilise pas d'image de référence."
+                )
             if ctx["profile_name"] not in REFERENCE_PROFILES:
                 raise SystemExit(
                     "L'image de référence est disponible pour Krea 2, FLUX.2 Klein 9B, "
@@ -2498,12 +2860,37 @@ def run_session_generate(ctx: dict[str, Any]) -> None:
             ctx["profile_name"] in REFERENCE_PROFILES
             and (
                 ctx["mode"] == "edit"
-                or ctx["profile_name"] in T2I_REFERENCE_PROFILES
+                or (
+                    ctx["mode"] == "t2i"
+                    and ctx["profile_name"] in T2I_REFERENCE_PROFILES
+                )
             )
         ):
             reference_path = session_reference_path(store, sdata)
             if reference_path is not None:
                 print(f"Reference: {reference_path}")
+
+        pose_path: Path | None = None
+        if getattr(args, "no_pose", False):
+            if isinstance(sdata.get("pose"), dict):
+                sdata["pose"] = None
+                store.save(sdata)
+        elif args.pose:
+            if ctx["profile_name"] not in {QWEN_PROFILE}:
+                raise SystemExit(
+                    "Le contrôle de pose n'est disponible que pour Qwen Image 2.1."
+                )
+            pose_path = store_pose(
+                store,
+                sdata,
+                as_path(args.pose),
+                display_name=args.pose_name,
+            )
+            print(f"Pose:      {pose_path}")
+        elif ctx["profile_name"] in {QWEN_PROFILE}:
+            pose_path = session_pose_path(store, sdata)
+            if pose_path is not None:
+                print(f"Pose:      {pose_path}")
 
         orig_index = int(orig_doc["index"])
         base = Image.open(base_abs).convert("RGB")
@@ -2530,7 +2917,7 @@ def run_session_generate(ctx: dict[str, Any]) -> None:
 
         # Upload the source crop and the reference once for the whole batch.
         uploaded_image = None
-        if ctx["mode"] == "edit":
+        if ctx["mode"] in {"edit", "img2img"}:
             uploaded_image = comfy.upload(
                 crop_path, f"stablecraft_{time.time_ns()}.png"
             )
@@ -2538,6 +2925,14 @@ def run_session_generate(ctx: dict[str, Any]) -> None:
         if reference_path is not None:
             uploaded_reference = comfy.upload(
                 reference_path, f"stablecraft_ref_{time.time_ns()}.png"
+            )
+        uploaded_pose = None
+        if pose_path is not None:
+            fitted_pose = fit_pose_to_target(
+                pose_path, cw, ch, comfy.temp_dir
+            )
+            uploaded_pose = comfy.upload(
+                fitted_pose, f"stablecraft_pose_{time.time_ns()}.png"
             )
 
         sdata["layer_name"] = session_layer_name(sid, prompt)
@@ -2566,8 +2961,11 @@ def run_session_generate(ctx: dict[str, Any]) -> None:
                 args.negative,
                 seed,
                 reference_path=reference_path,
+                pose_path=pose_path,
                 uploaded_image=uploaded_image,
                 uploaded_reference=uploaded_reference,
+                uploaded_pose=uploaded_pose,
+                pose_strength=float(getattr(args, "pose_strength", 1.0) or 1.0),
                 progress=progress,
                 progress_scope="generate",
                 progress_index=batch_index,
@@ -3868,7 +4266,7 @@ def main() -> None:
     ap.add_argument("--prompt", default="")
     ap.add_argument("--negative", default="")
     ap.add_argument("--profile", default=None)
-    ap.add_argument("--mode", choices=("edit", "t2i"), default=None)
+    ap.add_argument("--mode", choices=("edit", "t2i", "img2img"), default=None)
     ap.add_argument("--padding", type=int, default=None)
     ap.add_argument("--feather", type=int, default=None)
     ap.add_argument("--steps", type=int, default=None)
@@ -3924,6 +4322,28 @@ def main() -> None:
         "--reference-name",
         default=None,
         help="original filename to record with --reference",
+    )
+    ap.add_argument(
+        "--pose",
+        type=Path,
+        default=None,
+        help="OpenPose skeleton image for pose control",
+    )
+    ap.add_argument(
+        "--pose-name",
+        default=None,
+        help="original filename to record with --pose",
+    )
+    ap.add_argument(
+        "--pose-strength",
+        type=float,
+        default=1.0,
+        help="pose LoRA strength (Krea 2), default 1.0",
+    )
+    ap.add_argument(
+        "--no-pose",
+        action="store_true",
+        help="disable a pose stored in the session",
     )
     ap.add_argument(
         "--lora",
@@ -4020,8 +4440,10 @@ def main() -> None:
     preview_max = parse_preview_max(args.preview_max)
     mode = args.mode or "edit"
     settings = manifest.get("settings", {})
-    edit_settings = manifest.get("edit_settings", {}) if mode == "edit" else {}
-    if mode == "edit":
+    edit_settings = (
+        manifest.get("edit_settings", {}) if mode in {"edit", "img2img"} else {}
+    )
+    if mode in {"edit", "img2img"}:
         steps = (
             args.steps
             if args.steps is not None
@@ -4103,7 +4525,7 @@ def main() -> None:
             manifest.get("settings", {}).get("lora_strength", 1.0),
         )
     )
-    if mode != "edit" or profile_name not in DENOISE_PROFILES:
+    if mode == "t2i" or (mode == "edit" and profile_name not in DENOISE_PROFILES):
         denoise = 1.0
 
     if args.reference and not (
@@ -4118,6 +4540,9 @@ def main() -> None:
             "Ce profil n'utilise pas la référence en T2I ; passe en mode EDIT."
         )
 
+    pose_manifest = (
+        manifest.get("profiles", {}).get(profile_name, {}).get("pose") or {}
+    )
     ctx = {
         "args": args,
         "cfg": cfg,
@@ -4146,6 +4571,9 @@ def main() -> None:
         "lora": lora,
         "lora_strength": lora_strength,
         "loras": loras,
+        "pose_lora": str(
+            pose_manifest.get("lora") or KREA2_POSE_LORA
+        ).replace("/", "\\"),
     }
     if args.sessions_dir:
         cfg.setdefault("app", {})["sessions_dir"] = str(args.sessions_dir)
@@ -4282,7 +4710,15 @@ def main() -> None:
             result = comfy.download(image)
         finally:
             comfy.cleanup(image)
-        if result.size != (cw, ch):
+        cover = cover_rect(
+            [x0, y0, cw, ch], inspect["selectionBounds"]
+        )
+        if cover is not None:
+            x0, y0, cw, ch = cover
+            result = ImageOps.fit(
+                result, (cw, ch), method=Image.LANCZOS, centering=(0.5, 0.5)
+            )
+        elif result.size != (cw, ch):
             result = result.resize((cw, ch), Image.LANCZOS)
         result_path = run_abs / "result.png"
         result.save(result_path)

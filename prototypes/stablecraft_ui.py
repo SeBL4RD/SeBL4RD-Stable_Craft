@@ -65,6 +65,15 @@ from models_tools import (  # noqa: E402
     trim_comfyui_memory,
 )
 from platform_support import open_path  # noqa: E402
+from image_preview import make_preview_box  # noqa: E402
+from pose_assets import (  # noqa: E402
+    KREA2_TURBO_PROFILE,
+    ensure_pose_assets,
+    pose_assets_ready,
+    pose_capability,
+    pose_status,
+    pose_supported,
+)
 from session_store import (  # noqa: E402
     SessionStore,
     parse_session_id,
@@ -98,7 +107,20 @@ GALLERY_IMAGE_H = 96
 GALLERY_CELL_W = GALLERY_IMAGE_W + 4
 GALLERY_CELL_H = GALLERY_IMAGE_H + 4
 
-KREA_PROFILES = {"krea2_edit", "krea2_general_edit"}
+KREA_PROFILES = {"krea2_edit", "krea2_general_edit", "krea2_turbo"}
+IMG2IMG_PROFILES = KREA_PROFILES
+# deis + beta on the flow-matching Krea 2 models produces ghosted/doubled
+# anatomy.  Either sampler or scheduler alone is fine; the combination is not.
+KREA2_RISKY_SAMPLER_SCHEDULERS = {("deis", "beta")}
+
+
+def krea2_risky_sampling(profile: str, sampler: str, scheduler: str) -> bool:
+    return (
+        profile in KREA_PROFILES
+        and (str(sampler).lower(), str(scheduler).lower())
+        in KREA2_RISKY_SAMPLER_SCHEDULERS
+    )
+
 QWEN_PROFILE = "qwen_image_21"
 MOSS_PROFILE = "moss_image_sft"
 MINIMAX_PROFILE = "minimax_h3_image"
@@ -107,6 +129,7 @@ SUPPORTED_PROFILES = {
     "flux2_klein_9b",
     "krea2_general_edit",
     "krea2_edit",
+    "krea2_turbo",
     QWEN_PROFILE,
     MOSS_PROFILE,
     MINIMAX_PROFILE,
@@ -569,6 +592,8 @@ class StableCraftApp(tk.Tk):
         self.xyz_window: Any = None
         self.tools_window: Any = None
         self.caption_window: Any = None
+        self.metadata_window: Any = None
+        self.pose_window: Any = None
         self._purge_busy = False
         self.progress_value = 0
         self.progress_text = "Prêt."
@@ -581,6 +606,12 @@ class StableCraftApp(tk.Tk):
         self.reference_thumb_image: tk.PhotoImage | None = None
         self.reference_is_pending = False
         self.pending_reference_selection: list[int] | None = None
+        self.pose_path: Path | None = None
+        self.pose_name: str | None = None
+        self.pose_thumb_image: tk.PhotoImage | None = None
+        self.pose_install_busy = False
+        self.pose_install_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self.pose_install_cancel = threading.Event()
         self.mode_var = tk.StringVar(value="edit")
         self._ref_enabled_before_t2i = False
         self._last_mode = "edit"
@@ -645,6 +676,8 @@ class StableCraftApp(tk.Tk):
 
         self.after(100, self._poll_queue)
         self.after(250, self._enable_windows_drop)
+        self.after(500, self._update_pose_availability)
+        self.after(150, self._poll_pose_install)
         self.after(1500, lambda: threading.Thread(target=self._check_update, daemon=True).start())
         self.after(2200, lambda: threading.Thread(target=self._check_krea_node, daemon=True).start())
         threading.Thread(target=self._refresh_loop, daemon=True).start()
@@ -1551,7 +1584,7 @@ class StableCraftApp(tk.Tk):
         mode_row.pack(fill="x", pady=(4, 0))
         self.edit_radio = tk.Radiobutton(
             mode_row,
-            text="EDIT — image source",
+            text="EDIT",
             variable=self.mode_var,
             value="edit",
             command=self._on_mode_change,
@@ -1565,7 +1598,7 @@ class StableCraftApp(tk.Tk):
         self.edit_radio.pack(side="left")
         self.t2i_radio = tk.Radiobutton(
             mode_row,
-            text="T2I — texte seul",
+            text="T2i",
             variable=self.mode_var,
             value="t2i",
             command=self._on_mode_change,
@@ -1577,6 +1610,22 @@ class StableCraftApp(tk.Tk):
             font=("Segoe UI", 9, "bold"),
         )
         self.t2i_radio.pack(side="left", padx=(12, 0))
+        self.img2img_row = tk.Frame(mode_frame, bg=BG)
+        self.img2img_row.pack(fill="x", pady=(2, 0))
+        self.img2img_radio = tk.Radiobutton(
+            self.img2img_row,
+            text="img2img",
+            variable=self.mode_var,
+            value="img2img",
+            command=self._on_mode_change,
+            bg=BG,
+            fg=FG,
+            selectcolor=PANEL_2,
+            activebackground=BG,
+            activeforeground=FG,
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.img2img_radio.pack(side="left")
         self.mode_hint = tk.Label(
             mode_frame,
             text="",
@@ -1588,6 +1637,31 @@ class StableCraftApp(tk.Tk):
             font=("Segoe UI", 8),
         )
         self.mode_hint.pack(fill="x", pady=(2, 0))
+        self.mode_tooltips = {
+            "edit": Tooltip(
+                self.edit_radio,
+                tr(
+                    "EDIT envoie le crop de la scène au modèle et conserve la "
+                    "scène d'origine, même après un passage en T2I."
+                ),
+            ),
+            "t2i": Tooltip(
+                self.t2i_radio,
+                tr(
+                    "T2I ignore la scène : le prompt génère une image au format "
+                    "du crop, puis PhotoCraft la masque avec la sélection. "
+                    "Utilise une sélection rectangulaire pour un résultat propre."
+                ),
+            ),
+            "img2img": Tooltip(
+                self.img2img_radio,
+                tr(
+                    "IMG2IMG part du crop et applique le prompt avec le denoise "
+                    "choisi : 0.4-0.6 conserve la scène, 0.7-0.85 change "
+                    "davantage. Aucune référence ni pose n'est utilisée."
+                ),
+            ),
+        }
 
         prompt_group = tk.Frame(main, bg=PANEL_BG)
         prompt_group.pack(fill="x", pady=(8, 0))
@@ -1753,6 +1827,149 @@ class StableCraftApp(tk.Tk):
         )
         self.ref_remove.pack(side="left", padx=(4, 0))
         self._draw_reference_tile()
+
+        self.pose_frame = self._section(
+            prompt_content, "POSE / SQUELETTE", panel=PANEL_BG
+        )
+        self.pose_var = tk.BooleanVar(value=False)
+        self.pose_check = tk.Checkbutton(
+            self.pose_frame,
+            text=tr("Utiliser une pose (ControlNet)"),
+            variable=self.pose_var,
+            command=self._toggle_pose,
+            bg=BG,
+            fg=MUTED,
+            selectcolor=PANEL_2,
+            activebackground=BG,
+            activeforeground=FG,
+            font=("Segoe UI", 9),
+            state="disabled",
+        )
+        self.pose_check.pack(anchor="w", pady=(4, 0))
+        self.pose_tooltip = Tooltip(self.pose_check)
+        self.pose_hint_tooltip: Tooltip | None = None
+        self.pose_hint = tk.Label(
+            self.pose_frame,
+            text="",
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=420,
+            font=("Segoe UI", 8),
+        )
+        self.pose_hint.pack(fill="x", pady=(1, 0))
+        self.pose_hint_tooltip = Tooltip(self.pose_hint)
+        self.pose_panel = tk.Frame(self.pose_frame, bg=BG)
+        self.pose_canvas = tk.Canvas(
+            self.pose_panel,
+            width=96,
+            height=96,
+            bg="#111114",
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            cursor="hand2",
+        )
+        self.pose_canvas.pack(side="left")
+        self.pose_canvas.bind("<Button-1>", lambda _event: self._choose_pose())
+        pose_side = tk.Frame(self.pose_panel, bg=BG)
+        pose_side.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        self.pose_name_label = tk.Label(
+            pose_side,
+            text=tr("Aucun squelette"),
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=300,
+            font=("Segoe UI", 8, "bold"),
+        )
+        self.pose_name_label.pack(fill="x")
+        self.pose_status_label = tk.Label(
+            pose_side,
+            text="",
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=300,
+            font=("Segoe UI", 8),
+        )
+        self.pose_status_label.pack(fill="x", pady=(2, 4))
+        pose_buttons = tk.Frame(pose_side, bg=BG)
+        pose_buttons.pack(anchor="w", fill="x")
+        self.pose_choose = tk.Button(
+            pose_buttons,
+            text=tr("Choisir…"),
+            command=self._choose_pose,
+            bg=PANEL_2,
+            fg=FG,
+            activebackground=BORDER,
+            activeforeground=FG,
+            relief="flat",
+            bd=0,
+            padx=7,
+            pady=2,
+            font=("Segoe UI", 8),
+            cursor="hand2",
+        )
+        self.pose_choose.pack(side="left")
+        self.pose_from_tool = tk.Button(
+            pose_buttons,
+            text=tr("Depuis Pose 2D"),
+            command=self._open_pose_tool,
+            bg=PANEL_2,
+            fg=FG,
+            activebackground=BORDER,
+            activeforeground=FG,
+            relief="flat",
+            bd=0,
+            padx=7,
+            pady=2,
+            font=("Segoe UI", 8),
+            cursor="hand2",
+        )
+        self.pose_from_tool.pack(side="left", padx=(4, 0))
+        self.pose_remove = tk.Button(
+            pose_buttons,
+            text=tr("Retirer"),
+            command=self._remove_pose,
+            bg=PANEL_2,
+            fg=FG,
+            activebackground=BORDER,
+            activeforeground=FG,
+            relief="flat",
+            bd=0,
+            padx=7,
+            pady=2,
+            font=("Segoe UI", 8),
+            cursor="hand2",
+            state="disabled",
+        )
+        self.pose_remove.pack(side="left", padx=(4, 0))
+
+        self.pose_strength_row = tk.Frame(self.pose_frame, bg=BG)
+        tk.Label(
+            self.pose_strength_row,
+            text=tr("Poids LoRA pose"),
+            bg=BG,
+            fg=MUTED,
+            font=("Segoe UI", 8),
+        ).pack(side="left")
+        self.pose_strength_var = tk.StringVar(value="1.0")
+        tk.Entry(
+            self.pose_strength_row,
+            textvariable=self.pose_strength_var,
+            width=5,
+            bg=PANEL,
+            fg=FG,
+            insertbackground=FG,
+            relief="flat",
+            bd=0,
+            font=("Segoe UI", 9),
+        ).pack(side="left", padx=(6, 0), ipady=2)
+        self._draw_pose_tile()
+
         self._paint_panel(prompt_group, PANEL_BG)
         self._extend_panel(prompt_group, PANEL_BG)
 
@@ -2318,24 +2535,57 @@ class StableCraftApp(tk.Tk):
         return self.profile_labels[0] if self.profile_labels else ""
 
     def _mode(self) -> str:
-        return "t2i" if self.mode_var.get() == "t2i" else "edit"
+        mode = self.mode_var.get()
+        return mode if mode in {"edit", "t2i", "img2img"} else "edit"
 
     def _update_mode_hint(self) -> None:
-        if self._mode() == "t2i":
-            self.mode_hint.config(
-                text=tr(
-                    "T2I ignore la scène : le prompt génère une image au format du "
-                    "crop, puis PhotoCraft la masque avec la sélection. Utilise une "
-                    "sélection rectangulaire pour un résultat propre."
+        mode = self._mode()
+        if hasattr(self, "mode_hint"):
+            if mode == "t2i":
+                self.mode_hint.config(
+                    text=tr(
+                        "T2I ignore la scène : le prompt génère une image au format du "
+                        "crop, puis PhotoCraft la masque avec la sélection. Utilise une "
+                        "sélection rectangulaire pour un résultat propre."
+                    )
                 )
-            )
-        else:
-            self.mode_hint.config(
-                text=tr(
-                    "EDIT envoie le crop de la scène au modèle et conserve la "
-                    "scène d'origine, même après un passage en T2I."
+            elif mode == "img2img":
+                self.mode_hint.config(
+                    text=tr(
+                        "IMG2IMG part du crop et applique le prompt avec le denoise "
+                        "choisi : 0.4-0.6 conserve la scène, 0.7-0.85 change davantage. "
+                        "Aucune référence ni pose n'est utilisée."
+                    )
                 )
+            else:
+                self.mode_hint.config(
+                    text=tr(
+                        "EDIT envoie le crop de la scène au modèle et conserve la "
+                        "scène d'origine, même après un passage en T2I."
+                    )
+                )
+        if not hasattr(self, "mode_tooltips"):
+            return
+        self.mode_tooltips["edit"].set_text(
+            tr(
+                "EDIT envoie le crop de la scène au modèle et conserve la "
+                "scène d'origine, même après un passage en T2I."
             )
+        )
+        self.mode_tooltips["t2i"].set_text(
+            tr(
+                "T2I ignore la scène : le prompt génère une image au format du "
+                "crop, puis PhotoCraft la masque avec la sélection. Utilise une "
+                "sélection rectangulaire pour un résultat propre."
+            )
+        )
+        self.mode_tooltips["img2img"].set_text(
+            tr(
+                "IMG2IMG part du crop et applique le prompt avec le denoise "
+                "choisi : 0.4-0.6 conserve la scène, 0.7-0.85 change davantage. "
+                "Aucune référence ni pose n'est utilisée."
+            )
+        )
 
     def _on_mode_change(self) -> None:
         mode = self._mode()
@@ -2344,8 +2594,17 @@ class StableCraftApp(tk.Tk):
             return
         if mode == self._last_mode:
             return
-        if mode == "t2i":
-            if self.profile_key not in T2I_REFERENCE_PROFILES:
+        if mode == "img2img" and self.profile_key not in IMG2IMG_PROFILES:
+            self.mode_var.set("edit")
+            if hasattr(self, "mode_hint"):
+                self.mode_hint.config(
+                    text=tr(
+                        "IMG2IMG est disponible uniquement pour les profils Krea 2."
+                    )
+                )
+            return
+        if mode in {"t2i", "img2img"}:
+            if self.profile_key not in T2I_REFERENCE_PROFILES or mode == "img2img":
                 self._ref_enabled_before_t2i = bool(
                     self.ref_var.get() and self.reference_path
                 )
@@ -2361,10 +2620,13 @@ class StableCraftApp(tk.Tk):
             ):
                 self.ref_var.set(True)
                 self._set_session_reference_enabled(True)
+        if mode == "img2img":
+            self.pose_var.set(False)
         self._sync_mode_defaults(self._last_mode, mode)
         self._last_mode = mode
         self._update_mode_hint()
         self._update_reference_for_profile()
+        self._update_pose_availability()
         self._update_denoise_for_profile()
         self._update_generate_state()
         self._check_models()
@@ -2377,8 +2639,12 @@ class StableCraftApp(tk.Tk):
         pcfg = self.cfg.get("profiles", {}).get(key, {})
         settings = profile.get("settings", {})
         mode = mode or self._mode()
-        edit_settings = profile.get("edit_settings", {}) if mode == "edit" else {}
-        if mode == "edit":
+        edit_settings = (
+            profile.get("edit_settings", {})
+            if mode in {"edit", "img2img"}
+            else {}
+        )
+        if mode in {"edit", "img2img"}:
             steps = pcfg.get(
                 "edit_steps",
                 edit_settings.get(
@@ -2473,6 +2739,12 @@ class StableCraftApp(tk.Tk):
                 pass
             self._model_manager = None
         self.profile_key = key
+        if hasattr(self, "img2img_radio"):
+            supported = key in IMG2IMG_PROFILES and not self.running
+            self.img2img_radio.config(state="normal" if supported else "disabled")
+            if not supported and self.mode_var.get() == "img2img":
+                self.mode_var.set("edit")
+                self._last_mode = "edit"
         label = self._profile_label()
         if label:
             self.profile_var.set(label)
@@ -2518,6 +2790,7 @@ class StableCraftApp(tk.Tk):
         self._populate_quantizations()
         self._update_mode_hint()
         self._update_reference_for_profile()
+        self._update_pose_availability()
         self._update_denoise_for_profile()
         self._load_profile_loras()
         self._update_generate_state()
@@ -2527,13 +2800,26 @@ class StableCraftApp(tk.Tk):
     def _update_denoise_for_profile(self) -> None:
         if not hasattr(self, "denoise_spin"):
             return
-        if self._mode() != "edit":
+        mode = self._mode()
+        if mode == "t2i":
             self.denoise_label.grid_remove()
             self.denoise_spin.grid_remove()
             self._set_denoise_tooltip("")
             return
         self.denoise_label.grid()
         self.denoise_spin.grid()
+        if mode == "img2img":
+            supported = self.profile_key in IMG2IMG_PROFILES
+            self.denoise_spin.config(state="normal" if supported else "disabled")
+            if supported and self.denoise_var.get() in {"1.0", "1.00"}:
+                self.denoise_var.set("0.65")
+            self._set_denoise_tooltip(
+                tr(
+                    "IMG2IMG : 0.4-0.6 conserve la scène, 0.7-0.85 change "
+                    "davantage. 1.0 = régénération complète."
+                )
+            )
+            return
         supported = self.profile_key in DENOISE_PROFILES
         self.denoise_spin.config(state="normal" if supported else "disabled")
         if not supported:
@@ -2649,7 +2935,7 @@ class StableCraftApp(tk.Tk):
             ),
         ):
             return
-        set_selected_file(self.profile_key, "unet", filename)
+        set_selected_file(self.profile_key, "unet", filename, custom=True)
         self._log(tr("Quantification : {filename}", filename=filename))
         self._update_generate_state()
         self._check_models()
@@ -2825,6 +3111,8 @@ class StableCraftApp(tk.Tk):
         for window, setter in (
             (self.tools_window, "set_app_busy"),
             (self.caption_window, "set_app_busy"),
+            (self.metadata_window, "set_app_busy"),
+            (self.pose_window, "set_app_busy"),
         ):
             if window is not None:
                 try:
@@ -3441,6 +3729,34 @@ class StableCraftApp(tk.Tk):
 
         self.caption_window = CaptionWindow(self)
 
+    def _open_metadata(self) -> None:
+        if self.metadata_window is not None:
+            try:
+                if self.metadata_window.winfo_exists():
+                    self.metadata_window.deiconify()
+                    self.metadata_window.lift()
+                    self.metadata_window.focus_force()
+                    return
+            except Exception:  # noqa: BLE001
+                pass
+        from metadata_ui import MetadataWindow  # noqa: PLC0415
+
+        self.metadata_window = MetadataWindow(self)
+
+    def _open_pose(self) -> None:
+        if self.pose_window is not None:
+            try:
+                if self.pose_window.winfo_exists():
+                    self.pose_window.deiconify()
+                    self.pose_window.lift()
+                    self.pose_window.focus_force()
+                    return
+            except Exception:  # noqa: BLE001
+                pass
+        from pose_ui import PoseWindow  # noqa: PLC0415
+
+        self.pose_window = PoseWindow(self)
+
     def _open_xyz(self) -> None:
         if self.running:
             return
@@ -3537,6 +3853,14 @@ class StableCraftApp(tk.Tk):
         if self.caption_window is window:
             self.caption_window = None
 
+    def _on_metadata_closed(self, window: Any) -> None:
+        if self.metadata_window is window:
+            self.metadata_window = None
+
+    def _on_pose_closed(self, window: Any) -> None:
+        if self.pose_window is window:
+            self.pose_window = None
+
     def _open_model_manager(self) -> None:
         from model_manager import ModelManager  # noqa: PLC0415 - avoids import cycle
 
@@ -3597,6 +3921,8 @@ class StableCraftApp(tk.Tk):
     # ------------------------------------------------------------------
 
     def _reference_supported(self) -> bool:
+        if self._mode() == "img2img":
+            return False
         if self.profile_key not in REFERENCE_PROFILES:
             return False
         if self._mode() == "t2i":
@@ -3604,6 +3930,13 @@ class StableCraftApp(tk.Tk):
         return True
 
     def _reference_help(self) -> str:
+        if self._mode() == "img2img":
+            return tr("Le mode IMG2IMG n'utilise pas d'image de référence.")
+        if self.profile_key == KREA2_TURBO_PROFILE:
+            return tr(
+                "Le profil Krea 2 Turbo ne prend pas d'image de référence. "
+                "Utilise Krea 2 Edit ou Qwen Image 2.1."
+            )
         if self.profile_key not in REFERENCE_PROFILES:
             return tr(
                 "Disponible sur Krea 2, FLUX.2 Klein 9B, FLUX.3 Klein et Qwen Image 2.1."
@@ -3804,6 +4137,51 @@ class StableCraftApp(tk.Tk):
                 )
                 return
         self._clear_reference_ui()
+
+    def _load_pose_for_session(self) -> None:
+        pose = self.session_data.get("pose") if self.session_data else None
+        if not isinstance(pose, dict) or not self.session_id:
+            self._clear_pose_ui()
+            return
+        directory = self.session_store.directory(str(self.session_id))
+        image_path = directory / str(pose.get("image", "pose.png"))
+        thumb_path = directory / str(pose.get("thumb", "pose_thumb.png"))
+        if not image_path.exists():
+            self._clear_pose_ui()
+            return
+        self.pose_path = image_path
+        self.pose_name = str(pose.get("name") or image_path.name)
+        self.pose_var.set(True)
+        self._show_pose_panel()
+        self.pose_name_label.config(text=self.pose_name)
+        self.pose_remove.config(state="normal")
+        self.pose_thumb_image = None
+        source = thumb_path if thumb_path.exists() else image_path
+        try:
+            self.pose_thumb_image = tk.PhotoImage(file=str(source))
+            factor = max(1, int(max(self.pose_thumb_image.width() / 96, self.pose_thumb_image.height() / 96)))
+            if factor > 1:
+                self.pose_thumb_image = self.pose_thumb_image.subsample(factor, factor)
+        except Exception:  # noqa: BLE001
+            self.pose_thumb_image = None
+        self._draw_pose_tile()
+
+    def _clear_pose_ui(self) -> None:
+        self.pose_path = None
+        self.pose_name = None
+        self.pose_thumb_image = None
+        if hasattr(self, "pose_var"):
+            self.pose_var.set(False)
+        if hasattr(self, "pose_name_label"):
+            self.pose_name_label.config(text=tr("Aucun squelette"))
+        if hasattr(self, "pose_remove"):
+            self.pose_remove.config(state="disabled")
+        if hasattr(self, "pose_panel"):
+            self._hide_pose_panel()
+        if hasattr(self, "pose_strength_row"):
+            self.pose_strength_row.pack_forget()
+        if hasattr(self, "pose_canvas"):
+            self._draw_pose_tile()
 
     def _clear_reference_ui(self) -> None:
         self.reference_path = None
@@ -4033,6 +4411,269 @@ class StableCraftApp(tk.Tk):
         if self.reference_path and self.reference_path.exists():
             return self.reference_path
         return None
+
+    # ------------------------------------------------------------------
+    # Pose / skeleton
+    # ------------------------------------------------------------------
+
+    def _pose_cap(self) -> dict[str, Any]:
+        return pose_capability(self.profile_key)
+
+    def _pose_mode(self) -> str:
+        return str(self._pose_cap().get("mode") or "none")
+
+    def _pose_supported(self) -> bool:
+        return self._pose_mode() != "none"
+
+    def _pose_available(self) -> bool:
+        return self._mode() != "img2img" and self._pose_supported()
+
+    def _update_pose_availability(self) -> None:
+        if not hasattr(self, "pose_check") or not hasattr(
+            self, "pose_strength_row"
+        ):
+            return
+        cap = self._pose_cap()
+        mode = str(cap.get("mode") or "none")
+        reason = str(cap.get("reason") or "")
+        available = mode != "none" and self._mode() != "img2img"
+        if self._mode() == "img2img":
+            reason = tr("Le mode IMG2IMG n'utilise pas de pose.")
+        if self.running:
+            available = False
+        self.pose_check.config(state="normal" if available else "disabled")
+        if not available:
+            self.pose_var.set(False)
+            self._hide_pose_panel()
+        tooltip_text = "" if available else reason
+        self.pose_tooltip.set_text(tooltip_text)
+        if self.pose_hint_tooltip is not None:
+            self.pose_hint_tooltip.set_text(tooltip_text)
+        if available:
+            if mode == "native":
+                self.pose_hint.config(
+                    text=tr(
+                        "Qwen Image 2.1 lit le squelette directement : aucun "
+                        "LoRA/node à installer."
+                    )
+                )
+                self.pose_status_label.config(text="")
+                self.pose_strength_row.pack_forget()
+            else:
+                self.pose_hint.config(
+                    text=tr(
+                        "Krea 2 Turbo : LoRA pose + node Ostris Edit. En EDIT, "
+                        "la pose génère une nouvelle image dans le crop (la scène "
+                        "source n'est pas conservée)."
+                    )
+                )
+                self.pose_status_label.config(
+                    text=pose_status(self.cfg, self.profile_key)
+                )
+                if self.pose_var.get():
+                    self.pose_strength_row.pack(fill="x", pady=(4, 0))
+                else:
+                    self.pose_strength_row.pack_forget()
+        else:
+            self.pose_hint.config(text=reason or tr("Pose non disponible."))
+            self.pose_status_label.config(text="")
+            self.pose_strength_row.pack_forget()
+
+    def _show_pose_panel(self) -> None:
+        if not self.pose_panel.winfo_manager():
+            self.pose_panel.pack(fill="x", pady=(4, 0))
+
+    def _hide_pose_panel(self) -> None:
+        if self.pose_panel.winfo_manager():
+            self.pose_panel.pack_forget()
+
+    def _toggle_pose(self) -> None:
+        if self.running:
+            return
+        if not self._pose_available():
+            self.pose_var.set(False)
+            self.pose_tooltip.set_text(str(self._pose_cap().get("reason") or ""))
+            return
+        enabled = bool(self.pose_var.get())
+        if enabled:
+            self._show_pose_panel()
+            if self._pose_mode() == "krea2_lora":
+                self.pose_strength_row.pack(fill="x", pady=(4, 0))
+                if not pose_assets_ready(self.cfg, self.profile_key):
+                    self._ensure_pose_assets_async()
+        else:
+            self._hide_pose_panel()
+            self.pose_strength_row.pack_forget()
+
+    def _choose_pose(self) -> None:
+        if self.running:
+            return
+        files = filedialog.askopenfilenames(
+            title=tr("Choisir un squelette OpenPose"),
+            filetypes=[
+                (tr("Images"), "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"),
+                (tr("Tous les fichiers"), "*.*"),
+            ],
+        )
+        if files:
+            self._set_pose_from_source(Path(files[0]))
+
+    def _open_pose_tool(self) -> None:
+        self._open_pose()
+
+    def _set_pose_from_source(
+        self, source: Path, display_name: str | None = None
+    ) -> None:
+        if self.running:
+            return
+        if not self._pose_available():
+            messagebox.showinfo(
+                tr("Pose / squelette"),
+                str(self._pose_cap().get("reason") or tr("Pose non disponible.")),
+            )
+            return
+        source = Path(source)
+        if not source.exists():
+            messagebox.showerror(tr("Pose / squelette"), tr("Fichier introuvable."))
+            return
+        self.pose_path = source
+        self.pose_name = display_name or source.name
+        self.pose_var.set(True)
+        self._show_pose_panel()
+        if self._pose_mode() == "krea2_lora":
+            self.pose_strength_row.pack(fill="x", pady=(4, 0))
+        self.pose_name_label.config(text=self.pose_name)
+        self.pose_remove.config(state="normal")
+        python, _error = self._comfy_python()
+        preview, _w, _h, _err = make_preview_box(
+            python, source, 96, 96, allow_upscale=True
+        )
+        self.pose_thumb_image = None
+        if preview is not None:
+            try:
+                self.pose_thumb_image = tk.PhotoImage(file=str(preview))
+            except Exception:  # noqa: BLE001
+                self.pose_thumb_image = None
+        self._draw_pose_tile()
+        if self._pose_mode() == "krea2_lora" and not pose_assets_ready(
+            self.cfg, self.profile_key
+        ):
+            self._ensure_pose_assets_async()
+        self._log(f"Squelette de pose : {source}")
+
+    def _draw_pose_tile(self) -> None:
+        if not hasattr(self, "pose_canvas"):
+            return
+        self.pose_canvas.delete("all")
+        if self.pose_thumb_image is not None:
+            self.pose_canvas.create_image(48, 48, image=self.pose_thumb_image)
+        else:
+            self.pose_canvas.create_text(
+                48,
+                40,
+                text="+ Pose",
+                fill=MUTED,
+                font=("Segoe UI", 10, "bold"),
+            )
+            self.pose_canvas.create_text(
+                48,
+                60,
+                text=tr("Squelette"),
+                fill=MUTED,
+                font=("Segoe UI", 8),
+            )
+
+    def _remove_pose(self) -> None:
+        if self.running:
+            return
+        self._clear_pose_ui()
+        self._log("Squelette de pose retiré.")
+
+    def _pose_active_path(self) -> Path | None:
+        if not self._pose_available() or not self.pose_var.get():
+            return None
+        if self.pose_path and self.pose_path.exists():
+            return self.pose_path
+        return None
+
+    def _pose_strength(self) -> float:
+        try:
+            value = float(str(self.pose_strength_var.get()).replace(",", "."))
+        except (AttributeError, TypeError, ValueError):
+            value = 1.0
+        return max(0.0, min(2.0, value))
+
+    def _ensure_pose_assets_async(self) -> None:
+        if self.pose_install_busy:
+            return
+        self.pose_install_busy = True
+        self.pose_install_cancel = threading.Event()
+        self.pose_status_label.config(text=tr("Installation du LoRA/node pose…"))
+        profile = self.profile_key
+
+        def progress(done: int, total: int) -> None:
+            self.pose_install_queue.put(("progress", (done, total)))
+
+        def worker() -> None:
+            try:
+                result = ensure_pose_assets(
+                    self.cfg,
+                    profile,
+                    progress=progress,
+                    cancel=self.pose_install_cancel,
+                )
+                self.pose_install_queue.put(("done", result))
+            except Exception as exc:  # noqa: BLE001
+                self.pose_install_queue.put(("error", str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _poll_pose_install(self) -> None:
+        if getattr(self, "_closing", False):
+            return
+        try:
+            while True:
+                kind, payload = self.pose_install_queue.get_nowait()
+                if kind == "progress":
+                    done, total = payload
+                    if total:
+                        self.pose_status_label.config(
+                            text=tr(
+                                "Téléchargement pose : {percent} %",
+                                percent=int(done * 100 / total),
+                            )
+                        )
+                elif kind == "done":
+                    self.pose_install_busy = False
+                    self.pose_status_label.config(
+                        text=str(payload.get("status") or pose_status(self.cfg, self.profile_key))
+                    )
+                    if payload.get("restart_required"):
+                        messagebox.showinfo(
+                            tr("Pose / squelette"),
+                            tr(
+                                "Le node Ostris Edit vient d'être installé. "
+                                "Redémarre ComfyUI pour qu'il soit disponible."
+                            ),
+                        )
+                    if not payload.get("base_ready", True):
+                        self.pose_status_label.config(
+                            text=tr(
+                                "LoRA/node OK · base Krea2 Turbo à télécharger "
+                                "dans Gérer."
+                            )
+                        )
+                elif kind == "error":
+                    self.pose_install_busy = False
+                    self.pose_var.set(False)
+                    self._hide_pose_panel()
+                    self.pose_status_label.config(
+                        text=tr("Installation pose impossible : {error}", error=payload)
+                    )
+                    messagebox.showerror(tr("Pose / squelette"), str(payload))
+        except queue.Empty:
+            pass
+        self.after(150, self._poll_pose_install)
 
     # ------------------------------------------------------------------
     # LoRA
@@ -4817,12 +5458,16 @@ class StableCraftApp(tk.Tk):
         if session_id:
             self._clear_pending_reference()
             self._load_reference_for_session()
+            self._load_pose_for_session()
         elif previous is not None:
             self._clear_pending_reference()
             self._clear_reference_ui()
+            self._clear_pose_ui()
         else:
             self._draw_reference_tile()
+            self._clear_pose_ui()
         self._update_reference_for_profile()
+        self._update_pose_availability()
         self._update_lora_ui()
         self._update_generate_state()
         self._check_models()
@@ -4834,7 +5479,12 @@ class StableCraftApp(tk.Tk):
             return
         generation = generations[index]
         saved_mode = str(generation.get("mode", "edit"))
-        self.mode_var.set("t2i" if saved_mode == "t2i" else "edit")
+        if saved_mode == "img2img" and self.profile_key in IMG2IMG_PROFILES:
+            self.mode_var.set("img2img")
+        elif saved_mode == "t2i":
+            self.mode_var.set("t2i")
+        else:
+            self.mode_var.set("edit")
         self._last_mode = self._mode()
         self._update_mode_hint()
         self.prompt_text.delete("1.0", "end")
@@ -5173,6 +5823,16 @@ class StableCraftApp(tk.Tk):
                     ),
                 )
                 return
+        if self.pose_var.get() and self._pose_available():
+            if self._pose_active_path() is None:
+                messagebox.showwarning(
+                    tr("Pose vide"),
+                    tr(
+                        "Ajoute un squelette ou décoche la case "
+                        "« Utiliser une pose (ControlNet) »."
+                    ),
+                )
+                return
         prompt = self.prompt_text.get("1.0", "end").strip()
         if not prompt:
             messagebox.showwarning(
@@ -5183,6 +5843,24 @@ class StableCraftApp(tk.Tk):
             )
             return
         negative = self.neg_text.get("1.0", "end").strip() if self.neg_var.get() else ""
+        if krea2_risky_sampling(
+            self.profile_key, self.sampler_var.get(), self.scheduler_var.get()
+        ):
+            choice = messagebox.askyesnocancel(
+                tr("Réglages Krea 2 risqués"),
+                tr(
+                    "Le couple deis + beta produit des images fantômes avec "
+                    "Krea 2. Passer en euler + simple ?\n\n"
+                    "Oui = corriger les réglages\n"
+                    "Non = générer quand même\n"
+                    "Annuler = ne pas générer"
+                ),
+            )
+            if choice is None:
+                return
+            if choice:
+                self.sampler_var.set("euler")
+                self.scheduler_var.set("simple")
         python, error = self._comfy_python()
         if error:
             messagebox.showerror(tr("Python ComfyUI introuvable"), error)
@@ -5216,7 +5894,7 @@ class StableCraftApp(tk.Tk):
             "--scheduler",
             self.scheduler_var.get(),
         ]
-        if self._mode() == "edit":
+        if self._mode() in {"edit", "img2img"}:
             command += ["--denoise", self.denoise_var.get()]
         preview_width = self.preview_canvas.winfo_width()
         preview_height = self.preview_canvas.winfo_height()
@@ -5245,6 +5923,20 @@ class StableCraftApp(tk.Tk):
                 command += ["--reference", str(reference)]
                 if self.reference_name:
                     command += ["--reference-name", self.reference_name]
+        pose = self._pose_active_path()
+        if pose is not None:
+            command += [
+                "--pose",
+                str(pose),
+                "--pose-strength",
+                f"{self._pose_strength():.2f}",
+            ]
+            if self.pose_name:
+                command += ["--pose-name", self.pose_name]
+        elif reuse:
+            # The session may contain a pose from an earlier run; make the
+            # unchecked box authoritative.
+            command += ["--no-pose"]
         if negative:
             command += ["--negative", negative]
         for item in self._active_loras():

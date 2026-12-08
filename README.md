@@ -19,13 +19,16 @@ on your own GPU, with ComfyUI as the generation engine.
   favorites;
 - batch up to 16 images, applied as they finish;
 - **XYZ plot** tool (sampler, scheduler, steps, denoise, LoRA, CFG, prompt S/R);
-- **Tools** window with local **captioning** (image → prompt) and a one-click
-  **Purge memory** button;
+- **Tools** window with local **captioning** (image → prompt), a **metadata
+  viewer** (A1111 / Forge / ComfyUI) and a 2D **OpenPose** skeleton editor, plus
+  a one-click **Purge memory** button;
 - reference image;
+- optional **pose control** from an OpenPose skeleton (Qwen 2.1 native;
+  other profiles greyed out with a reason);
 - regeneration works even after the selection is lost;
-- **two modes**: EDIT (source image) or T2I (text only), EDIT by default;
+- **three modes**: EDIT (source image), T2I (text only) and IMG2IMG (Krea 2 fast edit); EDIT by default;
 - **LoRA management** with an ergonomic UI and thumbnails;
-- **6 models available** for now;
+- **6 model families**, including Krea 2 Turbo GGUF;
 - on-demand model manager (**Locate** / **Download**) and automatic check for the
   required custom nodes;
 - English/French UI, follows the OS language by default (`language = "auto"`).
@@ -96,6 +99,7 @@ or download missing files on demand, with explicit confirmation.
 | **FLUX.2 Klein 9B** | `flux-2-klein-Distilled-9b-Q8_0.gguf` | `Qwen3-8B-Q4_K_M.gguf` | `flux2_vae.safetensors` | 4 / 1.0 |
 | **Krea 2 General Edit** | `krea2_turbo_fp8_scaled.safetensors` + `krea2_general_edit_v2.safetensors` | `qwen3vl_4b_fp8_scaled.safetensors` | `qwen_image_vae.safetensors` | 8 / 1.0 |
 | **Krea 2 Identity Edit** | `krea2_turbo_edit-Q4_K_M.gguf` (Q6_K / Q8_0 available) | `qwen3vl_4b_fp8_scaled.safetensors` | `qwen_image_vae.safetensors` | 8 / 1.0 |
+| **Krea 2 Turbo (GGUF)** | `Krea-2-Turbo-Q4_K_M.gguf` (Q3–Q8 available) | `qwen3vl_4b_fp8_scaled.safetensors` | `qwen_image_vae.safetensors` | 10 / 1.0 |
 | **Qwen Image 2.1** | `qwen_image_2.1_Q4_K_M.gguf` (or Q8_0) | `qwen3vl_8b_w4a8.safetensors` (or INT8) | `qwen_image_2.1_vae_bf16.safetensors` | 25 / 1.0 |
 | **MOSS-Image SFT** | `moss_image_sft_int8_convrot.safetensors` | `qwen3.5_9b_w4a8_gptq.safetensors` (or W4A8 5.4 GB / INT8) | `flux2-vae_small.safetensors` | 50 / 3.0 (T2I) · 30 / 4.0 (EDIT) |
 | **MiniMax H3 Image** | `minimax_h3_image_pruned_w4a8.safetensors` (or INT8) | `qwen3vl_32b_minimax_h3_int4_convrot.safetensors` (or NVFP4 / INT8) | `minimax_h3_image_vae_fp16.safetensors` | 6 / 1.0 |
@@ -315,13 +319,15 @@ the model manager.
 Lasso → prompt → **Generate**; the result becomes a masked StableCraft layer.
 In **T2I**, the prompt generates an image at the crop size, then PhotoCraft masks it;
 a rectangular selection is preferable.
+In **IMG2IMG** (Krea 2 profiles), the crop is VAE-encoded and sampled with the
+chosen denoise: 0.4–0.6 preserves the scene, 0.7–0.85 changes more. It stays at
+full resolution, uses no reference image or pose, and is much faster than the
+Krea 2 EDIT path at high resolution.
 
 Persistent memory per layer: previous generations and settings are remembered.
 
 ### Settings
 
-- **Sampler / Scheduler**: values from ComfyUI; `euler` + `simple` by default.
-- **Denoise**: only **EDIT + FLUX.2 Klein 9B**; forced to `1.0` everywhere else.
 - **Steps / CFG**: forced to `6` / `1.0` for MiniMax H3 Image, whose distilled
   schedule and fused output heads are fixed. More steps add noise, not detail.
 - **Purge memory** (next to the negative prompt) unloads ComfyUI's models and
@@ -352,7 +358,23 @@ Persistent memory per layer: previous generations and settings are remembered.
 
 The **Tools** button opens a small catalogue. **XYZ Plot** is there, plus
 **Captioning**, which turns any image into a prompt without touching the current
-layer or the generation workflow, and the **Caption engines** manager.
+layer or the generation workflow, the **Caption engines** manager, **Metadata**
+and **Pose 2D**.
+
+- **Metadata** reads PNG text chunks and JPEG/WebP EXIF. A1111/Forge
+  `parameters` are shown as a flat summary; ComfyUI's `prompt`/`workflow` graphs
+  are shown as one card per sampler (base, hires, refiner, upscale) with every
+  text found in the graph, so multi-prompt workflows are not flattened. A
+  folder can be browsed and images can be dropped on the window (Windows drag &
+  drop); elsewhere use the file picker.
+- **Pose 2D** extracts an OpenPose COCO-18 skeleton from a photo and lets you
+  drag the joints, mirror, hide/show points, load/save OpenPose JSON and export
+  the black-background control PNG at the selection size. Out-of-frame joints
+  are kept and shown as edge diamonds; use the joint button or double-click the
+  list to hide one. Extraction is
+  optional: it uses a separate `user/runtime/pose-venv` with `rtmlib` +
+  `onnxruntime`, installed on demand and never inside ComfyUI. The manual
+  editor works without it.
 
 - **Florence-2** (`comfyui-florence2` + a model in `ComfyUI/models/LLM`;
   `Florence-2-base-PromptGen-v2.0` is preferred) is always available and needs no
@@ -388,6 +410,10 @@ layer or the generation workflow, and the **Caption engines** manager.
 ### Reference image
 
 You can add a reference image; click **Guide** if needed.
+
+### Pose control
+
+OpenPose skeletons are compatible with **Qwen Image 2.1** only.
 
 ### LoRA
 

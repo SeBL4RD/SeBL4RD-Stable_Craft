@@ -19,13 +19,16 @@ Tout tourne en local, sur son propre GPU, avec ComfyUI comme moteur de générat
   favoris ;
 - génération par lot jusqu'à 16 images, appliquées dès qu'elles sont prêtes ;
 - outil **XYZ Plot** (sampler, scheduler, steps, denoise, LoRA, CFG, prompt S/R) ;
-- fenêtre **Outils** avec **captioning** local (image → prompt) et bouton
-  **Purge memory** ;
+- fenêtre **Outils** avec **captioning** local (image → prompt), un **viewer de
+  métadonnées** (A1111 / Forge / ComfyUI) et un éditeur de squelette
+  **OpenPose 2D**, plus un bouton **Purge memory** ;
 - image de référence ;
+- **contrôle de pose** optionnel depuis un squelette OpenPose (Qwen 2.1 natif ;
+  les autres profils sont grisés avec une raison) ;
 - régénération possible même si la sélection a été perdue ;
-- **deux modes** : EDIT (image source) ou T2I (texte seul), EDIT par défaut ;
+- **trois modes** : EDIT (image source), T2I (texte seul) et IMG2IMG (retouche rapide Krea 2), EDIT par défaut ;
 - **gestion des LoRA** avec une UI ergonomique et des miniatures ;
-- **6 modèles disponibles** pour le moment ;
+- **6 familles de modèles**, dont Krea 2 Turbo GGUF ;
 - gestionnaire de modèles à la demande (**Localiser** / **Télécharger**) et vérification
   automatique des nœuds custom requis ;
 - UI anglais/français, langue du système par défaut (`language = "auto"`).
@@ -99,6 +102,7 @@ confirmation explicite.
 | **FLUX.2 Klein 9B** | `flux-2-klein-Distilled-9b-Q8_0.gguf` | `Qwen3-8B-Q4_K_M.gguf` | `flux2_vae.safetensors` | 4 / 1.0 |
 | **Krea 2 General Edit** | `krea2_turbo_fp8_scaled.safetensors` + `krea2_general_edit_v2.safetensors` | `qwen3vl_4b_fp8_scaled.safetensors` | `qwen_image_vae.safetensors` | 8 / 1.0 |
 | **Krea 2 Identity Edit** | `krea2_turbo_edit-Q4_K_M.gguf` (Q6_K / Q8_0 disponibles) | `qwen3vl_4b_fp8_scaled.safetensors` | `qwen_image_vae.safetensors` | 8 / 1.0 |
+| **Krea 2 Turbo (GGUF)** | `Krea-2-Turbo-Q4_K_M.gguf` (Q3–Q8 disponibles) | `qwen3vl_4b_fp8_scaled.safetensors` | `qwen_image_vae.safetensors` | 10 / 1.0 |
 | **Qwen Image 2.1** | `qwen_image_2.1_Q4_K_M.gguf` (ou Q8_0) | `qwen3vl_8b_w4a8.safetensors` (ou INT8) | `qwen_image_2.1_vae_bf16.safetensors` | 25 / 1.0 |
 | **MOSS-Image SFT** | `moss_image_sft_int8_convrot.safetensors` | `qwen3.5_9b_w4a8_gptq.safetensors` (ou W4A8 5,4 Go / INT8) | `flux2-vae_small.safetensors` | 50 / 3.0 (T2I) · 30 / 4.0 (EDIT) |
 | **MiniMax H3 Image** | `minimax_h3_image_pruned_w4a8.safetensors` (ou INT8) | `qwen3vl_32b_minimax_h3_int4_convrot.safetensors` (ou NVFP4 / INT8) | `minimax_h3_image_vae_fp16.safetensors` | 6 / 1.0 |
@@ -326,14 +330,16 @@ l'UI et ouvrent le gestionnaire.
 Lasso → prompt → **Générer** ; le résultat devient un calque StableCraft masqué.
 En **T2I**, le prompt génère une image au format du crop, puis PhotoCraft la masque ;
 une sélection rectangulaire est préférable.
+En **IMG2IMG** (profils Krea 2), le crop est encodé par le VAE puis échantillonné
+avec le denoise choisi : 0.4–0.6 conserve la scène, 0.7–0.85 change davantage.
+La résolution reste pleine, sans image de référence ni pose, et c'est beaucoup
+plus rapide que l'EDIT Krea 2 en haute résolution.
 
 Mémoire persistante par calque : les générations et les réglages précédents sont
 mémorisés.
 
 ### Réglages
 
-- **Sampler / Scheduler** : valeurs ComfyUI ; `euler` + `simple` par défaut.
-- **Denoise** : uniquement **EDIT + FLUX.2 Klein 9B** ; forcé à `1.0` ailleurs.
 - **Steps / CFG** : forcés à `6` / `1.0` pour MiniMax H3 Image, dont le planning
   distillé et les têtes de sortie fusionnées sont fixes. Plus de steps ajoute du
   bruit, pas du détail.
@@ -365,8 +371,23 @@ mémorisés.
 
 Le bouton **Outils** ouvre un petit catalogue. On y trouve **XYZ Plot**, puis
 **Captioning**, qui transforme n'importe quelle image en prompt sans toucher au
-calque courant ni au workflow de génération, et le gestionnaire
-**Moteurs de captioning**.
+calque courant ni au workflow de génération, le gestionnaire
+**Moteurs de captioning**, **Métadonnées** et **Pose 2D**.
+
+- **Métadonnées** lit les chunks PNG et l'EXIF des JPEG/WebP. Les `parameters`
+  A1111/Forge sont affichés à plat ; les graphes ComfyUI `prompt`/`workflow`
+  deviennent une carte par sampler (base, hires, refiner, upscale) avec tous les
+  textes du graphe, sans écraser les workflows multi-prompt. On peut parcourir
+  un dossier et glisser une image sur la fenêtre (drag & drop Windows) ; ailleurs,
+  utilise le sélecteur de fichiers.
+- **Pose 2D** extrait un squelette OpenPose COCO-18 d'une photo, permet de
+  déplacer les articulations, faire un miroir, masquer/afficher des points,
+  charger/sauver le JSON OpenPose et exporter le PNG de contrôle sur fond noir à
+  la taille de la sélection. Les articulations hors champ sont conservées et
+  affichées en losange sur le bord ; utilise le bouton ou le double-clic dans la
+  liste pour en masquer une. L'extraction est optionnelle : elle utilise un
+  environnement séparé `user/runtime/pose-venv` avec `rtmlib` + `onnxruntime`,
+  installé à la demande et jamais dans ComfyUI. L'éditeur manuel fonctionne sans.
 
 - **Florence-2** (`comfyui-florence2` + un modèle dans `ComfyUI/models/LLM` ;
   `Florence-2-base-PromptGen-v2.0` est préféré) reste disponible sans
@@ -405,6 +426,10 @@ calque courant ni au workflow de génération, et le gestionnaire
 ### Image de référence
 
 Vous pouvez ajouter une image de référence ; cliquez sur **Guide** en cas de besoin.
+
+### Contrôle de pose
+
+Les squelettes OpenPose ne sont compatibles qu'avec **Qwen Image 2.1**.
 
 ### LoRA
 

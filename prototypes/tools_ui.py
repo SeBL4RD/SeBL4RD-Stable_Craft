@@ -37,8 +37,8 @@ class ToolsWindow(tk.Toplevel):
         self._busy = False
 
         self.title(tr("StableCraft — Outils"))
-        self.geometry("860x520+540+80")
-        self.minsize(760, 450)
+        self.geometry("900x760+520+40")
+        self.minsize(800, 620)
         self.configure(bg=BG)
         # Deliberately not transient: minimizing StableCraft must not hide it.
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -102,6 +102,28 @@ class ToolsWindow(tk.Toplevel):
             ),
             image_name="caption.png",
             command=self._open_caption,
+        )
+        self._add_row(
+            rows,
+            title=tr("Métadonnées"),
+            meta=tr("PNG Info · A1111 · Forge · ComfyUI"),
+            description=tr(
+                "Ouvre un dossier d'images (PNG, JPG, WebP) et affiche les "
+                "métadonnées A1111, Forge ou ComfyUI, avec une carte par sampler."
+            ),
+            image_name="metadata.png",
+            command=self._open_metadata,
+        )
+        self._add_row(
+            rows,
+            title=tr("Pose 2D"),
+            meta=tr("OpenPose · squelette"),
+            description=tr(
+                "Extrait un squelette OpenPose 2D depuis une photo, permet de "
+                "déplacer les articulations et exporte le PNG/JSON de contrôle."
+            ),
+            image_name="pose.png",
+            command=self._open_pose,
         )
 
         tk.Label(
@@ -219,6 +241,20 @@ class ToolsWindow(tk.Toplevel):
             return
         self.app._open_caption()
         if self.app.caption_window is not None:
+            self._close_now()
+
+    def _open_metadata(self) -> None:
+        if self._busy:
+            return
+        self.app._open_metadata()
+        if getattr(self.app, "metadata_window", None) is not None:
+            self._close_now()
+
+    def _open_pose(self) -> None:
+        if self._busy:
+            return
+        self.app._open_pose()
+        if getattr(self.app, "pose_window", None) is not None:
             self._close_now()
 
     def set_app_busy(self, running: bool) -> None:

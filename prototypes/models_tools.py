@@ -215,14 +215,28 @@ def selected_file(profile: str, kind: str) -> str | None:
     return str(value) if value else None
 
 
-def set_selected_file(profile: str, kind: str, filename: str | None) -> None:
+def selected_file_custom(profile: str, kind: str) -> bool:
+    """True when the user explicitly picked a file outside the manifest list."""
+    data = _read_selection()
+    value = data.get("profiles", {}).get(profile, {}).get(f"{kind}_custom")
+    return bool(value)
+
+
+def set_selected_file(
+    profile: str, kind: str, filename: str | None, *, custom: bool = False
+) -> None:
     data = _read_selection()
     profiles = data.setdefault("profiles", {})
     entry = profiles.setdefault(profile, {})
     if filename:
         entry[kind] = filename
+        if custom:
+            entry[f"{kind}_custom"] = True
+        else:
+            entry.pop(f"{kind}_custom", None)
     else:
         entry.pop(kind, None)
+        entry.pop(f"{kind}_custom", None)
     SELECTION_PATH.parent.mkdir(parents=True, exist_ok=True)
     SELECTION_PATH.write_text(
         json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -241,7 +255,8 @@ def resolve_filename(
     chosen = selected_file(profile, kind)
     allowed = _allowed_filenames(kind, profile_manifest)
     if chosen and (
-        not allowed
+        selected_file_custom(profile, kind)
+        or not allowed
         or chosen in allowed
         or chosen.casefold() in {name.casefold() for name in allowed}
     ):

@@ -13,7 +13,12 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
 from i18n import profile_text, tr
-from platform_support import comfyui_app_dir, comfyui_manageable, open_path
+from platform_support import (
+    comfyui_app_dir,
+    comfyui_manageable,
+    open_path,
+    reveal_path,
+)
 from models_tools import (
     DownloadCancelled,
     DownloadToken,
@@ -31,6 +36,7 @@ from models_tools import (
     model_family_key,
     resolve_filename,
     same_model_file,
+    selected_file_custom,
     set_selected_file,
     start_comfyui,
     stop_comfyui,
@@ -64,6 +70,106 @@ MODEL_SUBDIRS = {
     "text_encoder": ("text_encoders", "clip"),
     "vae": ("vae",),
 }
+
+
+def _extra_model_roots(cfg: dict[str, Any], kind: str) -> list[Path]:
+    """Folders from ComfyUI's extra_model_paths.yaml for one model kind."""
+    app_dir = comfyui_app_dir(comfyui_root(cfg))
+    if app_dir is None:
+        return []
+    config = app_dir / "extra_model_paths.yaml"
+    try:
+        lines = config.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    aliases = {
+        "unet": {"unet", "diffusion_models"},
+        "text_encoder": {"text_encoders", "clip"},
+        "vae": {"vae"},
+    }.get(kind, set())
+    roots: list[Path] = []
+    base: Path | None = None
+    for raw in lines:
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or ":" not in line:
+            continue
+        if not line.startswith(" ") and stripped.endswith(":"):
+            base = None
+            continue
+        key, _, value = line.partition(":")
+        key = key.strip()
+        value = value.strip()
+        if " #" in value:
+            value = value.split(" #", 1)[0].strip()
+        value = value.strip('"').strip("'")
+        if not value or value.startswith(("|", ">")):
+            continue
+        if key == "base_path":
+            base = Path(value)
+            continue
+        if key in aliases:
+            path = Path(value)
+            if base is not None and not path.is_absolute():
+                path = base / path
+            if path not in roots:
+                roots.append(path)
+    return roots
+
+
+def resolve_model_path(
+    cfg: dict[str, Any],
+    profile_key: str,
+    kind: str,
+    filename: str,
+    store_dir: Path,
+) -> Path | None:
+    """Best local path for a profile model file.
+
+    Explicit custom selections and the resolved filename win over the absolute
+    path from config.toml: choosing another model must show the new file, not
+    the old configured one.  Then StableCraft's model store and ComfyUI's model
+    folders are tried.  The first existing candidate wins; if none exists, the
+    most useful expected path is returned so the user can still open its folder.
+    """
+    raw = str(filename or "").replace("\\", "/").strip()
+    if not raw:
+        return None
+    relative = Path(raw)
+    name = relative.name
+    if not name:
+        return None
+    pcfg = cfg.get("profiles", {}).get(profile_key, {})
+    custom = selected_file_custom(profile_key, kind)
+    candidates: list[Path] = []
+    configured = str(pcfg.get(kind) or "").strip()
+    if configured and not custom:
+        path = Path(configured)
+        if path.is_absolute() and same_model_file(path.name, name):
+            candidates.append(path)
+    if relative.is_absolute():
+        candidates.append(relative)
+    folder = FOLDER_FOR_KIND.get(kind)
+    if folder:
+        store = Path(store_dir) / folder
+        if not relative.is_absolute():
+            candidates.append(store / relative)
+        candidates.append(store / name)
+    app_dir = comfyui_app_dir(comfyui_root(cfg))
+    if app_dir is not None:
+        for subdir in MODEL_SUBDIRS.get(kind, ()):
+            base = app_dir / "models" / subdir
+            if not relative.is_absolute():
+                candidates.append(base / relative)
+            candidates.append(base / name)
+    for extra_root in _extra_model_roots(cfg, kind):
+        if not relative.is_absolute():
+            candidates.append(extra_root / relative)
+        candidates.append(extra_root / name)
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return candidates[0] if candidates else None
 
 
 def _human_duration(seconds: float) -> str:
@@ -525,6 +631,57 @@ class ModelManager(tk.Toplevel):
                 lambda i=item: self._locate(i),
                 bg=PANEL_2,
             ).pack(side="left", padx=(4, 0))
+            path_label = tk.Label(
+                frame,
+                text="",
+                bg=PANEL,
+                fg=MUTED,
+                anchor="w",
+                justify="left",
+                wraplength=670,
+                font=("Segoe UI", 7),
+                cursor="hand2",
+            )
+            path_label.pack(fill="x", pady=(3, 0))
+
+            def update_path(
+                *_args: Any,
+                k: str = kind,
+                v: Any = variable,
+                label: Any = path_label,
+            ) -> None:
+                path = resolve_model_path(
+                    self.cfg,
+                    self.profile_key,
+                    k,
+                    v.get(),
+                    self.app._model_store_dir(),
+                )
+                if path is None:
+                    label.config(text=tr("Chemin introuvable"), fg=YELLOW)
+                    label._model_path = None
+                else:
+                    label.config(
+                        text=str(path),
+                        fg=MUTED if path.exists() else YELLOW,
+                    )
+                    label._model_path = path
+
+            variable.trace_add("write", update_path)
+            update_path()
+            path_label.bind(
+                "<Button-1>",
+                lambda _event, label=path_label: self._open_model_path(label),
+            )
+
+    def _open_model_path(self, label: tk.Label) -> None:
+        path = getattr(label, "_model_path", None)
+        if path is None:
+            return
+        try:
+            reveal_path(Path(path))
+        except Exception as exc:  # noqa: BLE001 - show the OS error
+            messagebox.showerror(tr("Ouverture impossible"), str(exc))
 
     def _apply_current_file(self, kind: str, filename: str) -> None:
         if self.busy or not filename:
@@ -534,7 +691,7 @@ class ModelManager(tk.Toplevel):
         current = resolve_filename(self.profile_key, kind, pcfg, profile)
         if same_model_file(filename, current):
             return
-        set_selected_file(self.profile_key, kind, filename)
+        set_selected_file(self.profile_key, kind, filename, custom=True)
         self.app._populate_quantizations()
         self.status.config(
             text=tr("Modèle sélectionné : {filename}", filename=filename),
@@ -798,13 +955,33 @@ class ModelManager(tk.Toplevel):
                 return str(path)
         return None
 
-    def _comfy_relative_name(self, source: Path, kind: str) -> str | None:
+    @staticmethod
+    def _unique_destination(destination: Path, *, force: bool = False) -> Path:
+        """Avoid a name collision when another visible file uses the same name."""
+        if not force and not destination.exists():
+            return destination
+        stem, suffix = destination.stem, destination.suffix
+        for index in range(2, 1000):
+            candidate = destination.with_name(f"{stem} ({index}){suffix}")
+            if not candidate.exists():
+                return candidate
+        return destination
+
+    def _comfy_model_roots(self, kind: str) -> list[Path]:
+        roots: list[Path] = []
         models = self._comfy_models_dir()
-        if models is None:
-            return None
-        for sub in MODEL_SUBDIRS.get(kind, ()):
+        if models is not None:
+            for sub in MODEL_SUBDIRS.get(kind, ()):
+                roots.append(models / sub)
+        for root in _extra_model_roots(self.cfg, kind):
+            if root not in roots:
+                roots.append(root)
+        return roots
+
+    def _comfy_relative_name(self, source: Path, kind: str) -> str | None:
+        for root in self._comfy_model_roots(kind):
             try:
-                relative = source.resolve().relative_to((models / sub).resolve())
+                relative = source.resolve().relative_to(root.resolve())
                 return str(relative)
             except (OSError, ValueError):
                 continue
@@ -812,6 +989,14 @@ class ModelManager(tk.Toplevel):
 
     def _is_in_comfy_model_folder(self, source: Path, kind: str) -> bool:
         return self._comfy_relative_name(source, kind) is not None
+
+    def _first_comfy_path(self, kind: str, relative_name: str) -> Path | None:
+        """Path ComfyUI would actually load for a relative model name."""
+        for root in self._comfy_model_roots(kind):
+            candidate = root / relative_name
+            if candidate.is_file():
+                return candidate
+        return None
 
     def _under_comfy_models(self, source: Path) -> bool:
         models = self._comfy_models_dir()
@@ -878,22 +1063,60 @@ class ModelManager(tk.Toplevel):
                 )
                 return
 
+        store = self.app._model_store_dir()
         visible: list[str] = []
         if self.app.comfy_ok:
             try:
                 visible = self.app._visible_model_options(kind, source.name)
             except Exception:  # noqa: BLE001
                 visible = []
-        if visible:
-            set_selected_file(self.app.profile_key, kind, visible[0])
-            self._refresh_quantizations()
-            self.status.config(
-                text=tr("{filename} est déjà visible par ComfyUI.", filename=visible[0]),
-                fg=GREEN,
-            )
-            self.app._check_models()
-            self.refresh()
-            return
+        source_relative = self._comfy_relative_name(source, kind)
+        duplicate_name_path: Path | None = None
+        if source_relative is not None:
+            first_path = self._first_comfy_path(kind, source_relative)
+            if first_path is not None and first_path.resolve() == source.resolve():
+                self._use_local_file(
+                    source,
+                    kind,
+                    ensure_store=False,
+                    selected_name=source_relative,
+                    already_visible=bool(visible),
+                )
+                return
+            # A different file with the same relative name wins ComfyUI's
+            # search order.  Selecting the bare name would load that other file.
+            duplicate_name_path = first_path
+        else:
+            same_visible: list[str] = []
+            for option in visible:
+                option_path = resolve_model_path(
+                    self.cfg, self.app.profile_key, kind, option, store
+                )
+                if (
+                    option_path is not None
+                    and option_path.exists()
+                    and option_path.resolve() == source.resolve()
+                ):
+                    same_visible.append(option)
+            if same_visible:
+                set_selected_file(
+                    self.app.profile_key, kind, same_visible[0], custom=True
+                )
+                self._refresh_quantizations()
+                self.status.config(
+                    text=tr(
+                        "{filename} est déjà visible par ComfyUI.",
+                        filename=same_visible[0],
+                    ),
+                    fg=GREEN,
+                )
+                self.app._check_models()
+                self.refresh()
+                return
+        # A file with the same name is visible but it is not the file the user
+        # picked.  Keep going: copy/move the chosen file and give it a unique
+        # name so ComfyUI cannot resolve back to the old duplicate.
+        visible_conflict = bool(visible) or duplicate_name_path is not None
 
         if self._under_comfy_models(source) and not self._is_in_comfy_model_folder(
             source, kind
@@ -912,9 +1135,10 @@ class ModelManager(tk.Toplevel):
             )
             return
 
-        store = self.app._model_store_dir()
         folder = str(item.get("folder") or FOLDER_FOR_KIND.get(kind, "unet"))
         destination = store / folder / source.name
+        if visible_conflict:
+            destination = self._unique_destination(destination, force=True)
         source_resolved = source.resolve()
         store_resolved = store.resolve()
         try:
@@ -979,25 +1203,39 @@ class ModelManager(tk.Toplevel):
             )
             return
 
-        if self._is_in_comfy_model_folder(source, kind):
-            # The file is already in a folder ComfyUI scans: use it in place,
-            # never duplicate a multi-GB model into StableCraft's store.
+        if self._is_in_comfy_model_folder(source, kind) and duplicate_name_path is None:
+            # The file is already in a folder ComfyUI scans and wins its name
+            # lookup: use it in place, never duplicate a multi-GB model.
             selected_name = self._comfy_relative_name(source, kind) or source.name
             self._use_local_file(
-                source, kind, ensure_store=False, selected_name=selected_name
+                source,
+                kind,
+                ensure_store=False,
+                selected_name=selected_name,
+                already_visible=bool(visible),
             )
             return
 
-        if not messagebox.askyesno(
-            tr("Copier le modèle ?"),
-            tr(
-                "Ce fichier est hors du dossier des modèles.\n\n"
-                "Le copier dans :\n{destination}\n\n"
-                "Puis ajouter le dossier aux chemins ComfyUI ?",
+        if duplicate_name_path is not None:
+            title = tr("Nom de fichier déjà utilisé")
+            question = tr(
+                "Un autre fichier avec le même nom serait chargé par ComfyUI :\n"
+                "{existing}\n\nPour utiliser le fichier que tu viens de choisir, "
+                "le copier sous un nom unique dans le stockage de StableCraft :\n"
+                "{destination} ?",
+                existing=duplicate_name_path,
                 destination=destination,
-            ),
-            parent=self,
-        ):
+            )
+        else:
+            title = tr("Copier le modèle ?")
+            question = tr(
+                "Ce fichier n'est dans aucun dossier de modèles connu de "
+                "ComfyUI.\n\nLe copier dans le stockage de StableCraft :\n"
+                "{destination}\n\nPuis ajouter ce stockage aux chemins "
+                "ComfyUI ?",
+                destination=destination,
+            )
+        if not messagebox.askyesno(title, question, parent=self):
             return
         self._run_task(
             tr("Copie de {filename}…", filename=source.name),
@@ -1021,6 +1259,7 @@ class ModelManager(tk.Toplevel):
         *,
         ensure_store: bool = True,
         selected_name: str | None = None,
+        already_visible: bool = False,
     ) -> None:
         if ensure_store:
             changed, error = ensure_extra_model_paths(self.cfg)
@@ -1028,18 +1267,29 @@ class ModelManager(tk.Toplevel):
                 messagebox.showerror(tr("Chemins ComfyUI"), error, parent=self)
                 return
         name = selected_name or path.name
-        set_selected_file(self.app.profile_key, kind, name)
-        self._mark_pending_restart(kind, name)
+        set_selected_file(self.app.profile_key, kind, name, custom=True)
+        if not already_visible:
+            self._mark_pending_restart(kind, name)
         self._refresh_quantizations()
-        self.status.config(
-            text=tr(
-                "{filename} est sélectionné. Redémarre ComfyUI pour qu'il le voie.",
-                filename=name,
-            ),
-            fg=GREEN,
-        )
+        if already_visible:
+            self.status.config(
+                text=tr(
+                    "{filename} est déjà visible par ComfyUI.", filename=name
+                ),
+                fg=GREEN,
+            )
+        else:
+            self.status.config(
+                text=tr(
+                    "{filename} est sélectionné. Redémarre ComfyUI pour qu'il le voie.",
+                    filename=name,
+                ),
+                fg=GREEN,
+            )
         self._update_restart_label()
-        self.after(200, self._maybe_restart_after_change)
+        self.refresh()
+        if not already_visible:
+            self.after(200, self._maybe_restart_after_change)
 
     def _move_and_select(
         self,
@@ -1055,7 +1305,9 @@ class ModelManager(tk.Toplevel):
         changed, error = ensure_extra_model_paths(self.cfg)
         if error:
             raise RuntimeError(error)
-        set_selected_file(self.app.profile_key, kind, destination.name)
+        set_selected_file(
+            self.app.profile_key, kind, destination.name, custom=True
+        )
         self._mark_pending_restart(kind, destination.name)
         self._refresh_quantizations()
         return tr("Déplacé : {filename}", filename=destination.name)
@@ -1073,7 +1325,9 @@ class ModelManager(tk.Toplevel):
         changed, error = ensure_extra_model_paths(self.cfg)
         if error:
             raise RuntimeError(error)
-        set_selected_file(self.app.profile_key, kind, destination.name)
+        set_selected_file(
+            self.app.profile_key, kind, destination.name, custom=True
+        )
         self._mark_pending_restart(kind, destination.name)
         self._refresh_quantizations()
         return tr("Copié : {filename}", filename=destination.name)

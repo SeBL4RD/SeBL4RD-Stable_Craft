@@ -145,6 +145,8 @@ EN: dict[str, str] = {
     "Parcourir…": "Browse…",
     "Choisir un fichier…": "Choose a file…",
     "Modèle sélectionné : {filename}": "Selected model: {filename}",
+    "Chemin introuvable": "Path not found",
+    "Ouverture impossible": "Cannot open",
     "ComfyUI hors ligne : Parcourir… permet de choisir un fichier local.": (
         "ComfyUI offline: Browse… lets you pick a local file."
     ),
@@ -468,9 +470,16 @@ EN: dict[str, str] = {
     "Nom libre : choisis ton fichier même s'il ne porte pas le nom attendu.": (
         "Free naming: pick your file even if it does not match the expected name."
     ),
-    "Ce fichier est hors du dossier des modèles.\n\nLe copier dans :\n{destination}\n\nPuis ajouter le dossier aux chemins ComfyUI ?": (
-        "This file is outside the models folder.\n\nCopy it to:\n{destination}\n\n"
-        "Then add the folder to ComfyUI's model paths?"
+    "Ce fichier n'est dans aucun dossier de modèles connu de ComfyUI.\n\nLe copier dans le stockage de StableCraft :\n{destination}\n\nPuis ajouter ce stockage aux chemins ComfyUI ?": (
+        "This file is not in any model folder known to ComfyUI.\n\n"
+        "Copy it to StableCraft's model store:\n{destination}\n\n"
+        "Then add that store to ComfyUI's model paths?"
+    ),
+    "Nom de fichier déjà utilisé": "Filename already in use",
+    "Un autre fichier avec le même nom serait chargé par ComfyUI :\n{existing}\n\nPour utiliser le fichier que tu viens de choisir, le copier sous un nom unique dans le stockage de StableCraft :\n{destination} ?": (
+        "ComfyUI would load another file with the same name:\n{existing}\n\n"
+        "To use the file you just picked, copy it under a unique name into "
+        "StableCraft's model store:\n{destination}?"
     ),
     "Fichier introuvable": "File not found",
     "GGUF sans métadonnée": "GGUF without metadata",
@@ -726,6 +735,29 @@ EN: dict[str, str] = {
     ),
     "Sampler": "Sampler",
     "Scheduler": "Scheduler",
+    "IMG2IMG part du crop et applique le prompt avec le denoise choisi : 0.4-0.6 conserve la scène, 0.7-0.85 change davantage. Aucune référence ni pose n'est utilisée.": (
+        "IMG2IMG starts from the crop and applies the prompt with the chosen "
+        "denoise: 0.4-0.6 keeps the scene, 0.7-0.85 changes more. No reference "
+        "or pose is used."
+    ),
+    "IMG2IMG est disponible uniquement pour les profils Krea 2.": (
+        "IMG2IMG is available for Krea 2 profiles only."
+    ),
+    "Le mode IMG2IMG n'utilise pas de pose.": (
+        "IMG2IMG mode does not use a pose."
+    ),
+    "Le mode IMG2IMG n'utilise pas d'image de référence.": (
+        "IMG2IMG mode does not use a reference image."
+    ),
+    "IMG2IMG : 0.4-0.6 conserve la scène, 0.7-0.85 change davantage. 1.0 = régénération complète.": (
+        "IMG2IMG: 0.4-0.6 keeps the scene, 0.7-0.85 changes more. "
+        "1.0 = full regeneration."
+    ),
+    "Réglages Krea 2 risqués": "Risky Krea 2 settings",
+    "Le couple deis + beta produit des images fantômes avec Krea 2. Passer en euler + simple ?\n\nOui = corriger les réglages\nNon = générer quand même\nAnnuler = ne pas générer": (
+        "deis + beta produces ghosted images on Krea 2. Switch to euler + simple?\n\n"
+        "Yes = fix the settings\nNo = generate anyway\nCancel = do not generate"
+    ),
     "Steps": "Steps",
     "Denoise": "Denoise",
     "CFG scale": "CFG scale",
@@ -1060,6 +1092,248 @@ EN: dict[str, str] = {
     "Descriptif": "Descriptive",
     "Prompt Stable Diffusion": "Stable Diffusion prompt",
     "Critique d'art": "Art critic",
+    # Metadata viewer
+    "StableCraft — Métadonnées": "StableCraft — Metadata",
+    "Métadonnées": "Metadata",
+    "PNG Info · A1111 · Forge · ComfyUI": "PNG Info · A1111 · Forge · ComfyUI",
+    "OpenPose · squelette": "OpenPose · skeleton",
+    "Utiliser une pose (ControlNet)": "Use a pose (ControlNet)",
+    "Aucun squelette": "No skeleton",
+    "Depuis Pose 2D": "From Pose 2D",
+    "Poids LoRA pose": "Pose LoRA weight",
+    "Pose / squelette": "Pose / skeleton",
+    "Choisir un squelette OpenPose": "Choose an OpenPose skeleton",
+    "Qwen Image 2.1 lit le squelette directement : aucun LoRA/node à installer.": (
+        "Qwen Image 2.1 reads the skeleton directly: no LoRA/node to install."
+    ),
+    "Krea 2 Turbo : LoRA pose + node Ostris Edit. En EDIT, la pose génère une nouvelle image dans le crop (la scène source n'est pas conservée).": (
+        "Krea 2 Turbo: pose LoRA + Ostris Edit node. In EDIT, the pose generates "
+        "a new image inside the crop (the source scene is not preserved)."
+    ),
+    "Krea 2 Turbo : LoRA pose + node Ostris Edit. Installation automatique au premier usage.": (
+        "Krea 2 Turbo: pose LoRA + Ostris Edit node. Installed automatically on "
+        "first use."
+    ),
+    "Installation du LoRA/node pose…": "Installing the pose LoRA/node…",
+    "Téléchargement pose : {percent} %": "Pose download: {percent}%",
+    "Le node Ostris Edit vient d'être installé. Redémarre ComfyUI pour qu'il soit disponible.": (
+        "The Ostris Edit node was installed. Restart ComfyUI so it becomes "
+        "available."
+    ),
+    "LoRA/node OK · base Krea2 Turbo à télécharger dans Gérer.": (
+        "LoRA/node OK · Krea2 Turbo base to download in Manage."
+    ),
+    "Installation pose impossible : {error}": "Pose installation failed: {error}",
+    "Pose vide": "Empty pose",
+    "Ajoute un squelette ou décoche la case « Utiliser une pose (ControlNet) ».": (
+        "Add a skeleton or clear the “Use a pose (ControlNet)” box."
+    ),
+    "Squelette de pose : {source}": "Pose skeleton: {source}",
+    "Squelette de pose retiré.": "Pose skeleton removed.",
+    "Pose non disponible.": "Pose not available.",
+    "Le profil Krea 2 Turbo ne prend pas d'image de référence. Utilise Krea 2 Edit ou Qwen Image 2.1.": (
+        "The Krea 2 Turbo profile does not take a reference image. Use "
+        "Krea 2 Edit or Qwen Image 2.1."
+    ),
+    "Ce modèle Edit identity fusionné ne suit pas le squelette (testé). Utilise Qwen Image 2.1.": (
+        "This merged Identity Edit model does not follow the skeleton (tested). "
+        "Use Qwen Image 2.1."
+    ),
+    "Utilise Qwen Image 2.1 pour le contrôle de pose.": (
+        "Use Qwen Image 2.1 for pose control."
+    ),
+    "Le contrôle de pose a été désactivé pour Krea 2 Turbo : résultats insuffisants sur les poses complexes. Utilise Qwen Image 2.1.": (
+        "Pose control is disabled for Krea 2 Turbo: results on complex poses "
+        "were not reliable enough. Use Qwen Image 2.1."
+    ),
+    "Aucun ControlNet/LoRA pose compatible testé pour ce profil.": (
+        "No compatible pose ControlNet/LoRA has been tested for this profile."
+    ),
+    "Aucun contrôle de pose compatible pour ce profil.": (
+        "No compatible pose control for this profile."
+    ),
+    "Ce profil n'a pas de contrôle de pose compatible.": (
+        "This profile has no compatible pose control."
+    ),
+    "Parcourir": "Browse",
+    "Fichiers…": "Files…",
+    "Sous-dossiers": "Subfolders",
+    "Glisse une image ou un dossier ici": "Drop an image or folder here",
+    "Filtre": "Filter",
+    "Fichier": "File",
+    "Dossier": "Folder",
+    "Outil": "Tool",
+    "Format": "Format",
+    "Dimensions": "Dimensions",
+    "Modèle": "Model",
+    "Taille": "Size",
+    "Date": "Date",
+    "Negative": "Negative",
+    "Hires upscaler": "Hires upscaler",
+    "Hires upscale": "Hires upscale",
+    "Aucune image": "No image",
+    "Ajuster": "Fit",
+    "Ouvrir": "Open",
+    "Dossier": "Folder",
+    "Résumé": "Summary",
+    "Textes": "Texts",
+    "Brut": "Raw",
+    "Chunk": "Chunk",
+    "Copier le chunk": "Copy chunk",
+    "Copier le prompt": "Copy prompt",
+    "Copier le négatif": "Copy negative",
+    "Copier le rapport": "Copy report",
+    "Copier": "Copy",
+    "Source": "Source",
+    "Texte": "Text",
+    "Sélectionne une image pour afficher ses métadonnées.": (
+        "Select an image to show its metadata."
+    ),
+    "Aucun sampler ComfyUI détecté. Regarde l'onglet Textes et Brut.": (
+        "No ComfyUI sampler detected. Check the Texts and Raw tabs."
+    ),
+    "Analyse du dossier…": "Scanning folder…",
+    "Dossier introuvable": "Folder not found",
+    "Choisir un dossier d'images": "Choose an image folder",
+    "Choisir des images": "Choose images",
+    "Images": "Images",
+    "Tous les fichiers": "All files",
+    "Aperçu indisponible.": "Preview unavailable.",
+    "Aperçu impossible : {error}": "Preview failed: {error}",
+    "Erreur de lecture : {error}": "Read error: {error}",
+    "Voir dans le dossier": "Show in folder",
+    "Copier le chemin": "Copy path",
+    "{count} image(s)": "{count} image(s)",
+    "{count} image(s) — analyse des métadonnées…": "{count} image(s) — reading metadata…",
+    "{count} image(s) dans {folder}": "{count} image(s) in {folder}",
+    "{done}/{total} analysées…": "{done}/{total} scanned…",
+    "{passes} passe(s) · {texts} texte(s) · {chunks} chunk(s)": (
+        "{passes} pass(es) · {texts} text(s) · {chunks} chunk(s)"
+    ),
+    "Passe(s) : {count}": "Pass(es): {count}",
+    "Sources : {sources}": "Sources: {sources}",
+    "Erreur : {error}": "Error: {error}",
+    # Pose editor
+    "StableCraft — Pose 2D": "StableCraft — 2D Pose",
+    "Pose 2D": "2D Pose",
+    "Extrait un squelette OpenPose d'une photo, déplace les points, exporte le PNG de contrôle.": (
+        "Extract an OpenPose skeleton from a photo, move the joints, export the "
+        "control PNG."
+    ),
+    "Ouvrir une photo": "Open a photo",
+    "Extraire la pose": "Extract pose",
+    "Squelette vierge": "Blank skeleton",
+    "Charger JSON": "Load JSON",
+    "Exporter PNG": "Export PNG",
+    "Exporter JSON": "Export JSON",
+    "Envoyer comme référence": "Send as reference",
+    "Envoyer comme pose": "Send as pose",
+    "Pose envoyée dans le slot de pose.": "Pose sent to the pose slot.",
+    "Profil sans contrôle de pose : le squelette a été envoyé comme image de référence.": (
+        "Profile without pose control: the skeleton was sent as a reference image."
+    ),
+    "Prêt.": "Ready.",
+    "Photo source": "Source photo",
+    "Aucune photo (squelette vierge)": "No photo (blank skeleton)",
+    "Extraction (optionnelle)": "Extraction (optional)",
+    "Installer rtmlib": "Install rtmlib",
+    "rtmlib installé": "rtmlib installed",
+    "Seuil": "Threshold",
+    "confiance des points": "joint confidence",
+    "Sortie": "Output",
+    "L": "W",
+    "H": "H",
+    "Taille de la sélection": "Selection size",
+    "Taille de la photo": "Photo size",
+    "Afficher la photo": "Show photo",
+    "Articulations": "Joints",
+    "Miroir": "Mirror",
+    "Centrer": "Center",
+    "Ajuster": "Fit",
+    "Squelette ajusté dans le cadre.": "Skeleton fitted to the frame.",
+    "Squelette coupé": "Clipped skeleton",
+    "Des articulations touchent le bord du cadre : le ControlNet peut produire des membres coupés ou une anatomie étrange.\n\nAjuster automatiquement le squelette dans le cadre ?": (
+        "Some joints touch the frame edge: ControlNet may produce clipped limbs "
+        "or strange anatomy.\n\nFit the skeleton inside the frame automatically?"
+    ),
+    "Reset": "Reset",
+    "Masquer le point": "Hide joint",
+    "Afficher le point": "Show joint",
+    "Point masqué : {name}": "Joint hidden: {name}",
+    "Point affiché : {name}": "Joint shown: {name}",
+    "visible": "visible",
+    "masqué": "hidden",
+    "{name} : x={x:.3f} y={y:.3f} · {state}": (
+        "{name}: x={x:.3f} y={y:.3f} · {state}"
+    ),
+    "Glisse un point pour le déplacer. Double-clic sur le canvas ou la liste : masquer/afficher. Un membre hors champ peut être masqué ou placé en dehors de la photo. Le PNG exporté a un fond noir.": (
+        "Drag a joint to move it. Double-click on the canvas or the list to "
+        "hide/show it. An out-of-frame limb can be hidden or placed outside the "
+        "photo. The exported PNG has a black background."
+    ),
+    "Dans ComfyUI : charge le PNG dans un ControlNet OpenPose (préprocesseur : none).": (
+        "In ComfyUI: load the PNG into an OpenPose ControlNet (preprocessor: none)."
+    ),
+    "Photo": "Photo",
+    "Photo chargée : {name}": "Photo loaded: {name}",
+    "Taille de sortie = sélection ({width}×{height})": (
+        "Output size = selection ({width}×{height})"
+    ),
+    "Squelette réinitialisé.": "Skeleton reset.",
+    "JSON chargé : {name}": "JSON loaded: {name}",
+    "JSON OpenPose": "OpenPose JSON",
+    "Environnement : {path}": "Environment: {path}",
+    "rtmlib n'est pas installé. Tu peux quand même dessiner le squelette à la main, ou installer l'environnement de pose.": (
+        "rtmlib is not installed. You can still draw the skeleton by hand, or "
+        "install the pose environment."
+    ),
+    "Créer un environnement Python séparé dans user/runtime/pose-venv et installer rtmlib + onnxruntime ?\n\nTéléchargement d'environ 150 Mo, puis ~300 Mo de modèles au premier usage. Cela ne touche pas à ComfyUI.": (
+        "Create a separate Python environment in user/runtime/pose-venv and "
+        "install rtmlib + onnxruntime?\n\nAbout 150 MB to download, then ~300 MB "
+        "of models on first use. ComfyUI is not touched."
+    ),
+    "Choisir une photo": "Choose a photo",
+    "Choisir un JSON OpenPose": "Choose an OpenPose JSON",
+    "Choisir un dossier d'images": "Choose an image folder",
+    "Choisir des images": "Choose images",
+    "Environnement de pose prêt.": "Pose environment ready.",
+    "Installation de rtmlib…": "Installing rtmlib…",
+    "rtmlib installé. Tu peux extraire la pose.": (
+        "rtmlib installed. You can extract the pose."
+    ),
+    "Environnement incomplet : {error}": "Incomplete environment: {error}",
+    "Extraction de la pose… (le premier lancement télécharge les modèles)": (
+        "Extracting pose… (the first run downloads the models)"
+    ),
+    "Pose extraite : {visible}/18 points visibles.": (
+        "Pose extracted: {visible}/18 visible joints."
+    ),
+    "pose_engine.py introuvable.": "pose_engine.py not found.",
+    "Aperçu de la photo introuvable.": "Photo preview not found.",
+    "Ouvre d'abord une photo, ou dessine le squelette à la main.": (
+        "Open a photo first, or draw the skeleton by hand."
+    ),
+    "Exporter le PNG de pose": "Export pose PNG",
+    "Export PNG": "Export PNG",
+    "PNG exporté : {path} ({width}×{height})": (
+        "PNG exported: {path} ({width}×{height})"
+    ),
+    "Exporter le JSON OpenPose": "Export OpenPose JSON",
+    "Export JSON": "Export JSON",
+    "JSON exporté : {path}": "JSON exported: {path}",
+    "Référence": "Reference",
+    "Pose envoyée comme image de référence.": "Pose sent as reference image.",
+    "PNG exporté. Ce profil ne permet pas d'envoyer une image de référence depuis cet outil.": (
+        "PNG exported. This profile cannot send a reference image from this tool."
+    ),
+    "Ouvre un dossier d'images (PNG, JPG, WebP) et affiche les métadonnées A1111, Forge ou ComfyUI, avec une carte par sampler.": (
+        "Open an image folder (PNG, JPG, WebP) and show A1111, Forge or ComfyUI "
+        "metadata, with one card per sampler."
+    ),
+    "Extrait un squelette OpenPose 2D depuis une photo, permet de déplacer les articulations et exporte le PNG/JSON de contrôle.": (
+        "Extract a 2D OpenPose skeleton from a photo, move the joints and export "
+        "the control PNG/JSON."
+    ),
 }
 
 

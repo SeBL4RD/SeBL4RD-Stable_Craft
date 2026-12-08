@@ -498,3 +498,23 @@ def open_path(path: Path) -> None:
         subprocess.Popen([opener, "open", str(path)])
     else:
         subprocess.Popen([opener, str(path)])
+
+
+def reveal_path(path: Path) -> None:
+    """Open the containing folder, selecting the file on Windows when possible."""
+    target = Path(path)
+    if not target.exists():
+        parent = target.parent
+        while not parent.exists() and parent != parent.parent:
+            parent = parent.parent
+        target = parent
+    if IS_WINDOWS:
+        if target.is_file():
+            try:
+                subprocess.Popen(["explorer", f"/select,{target}"])
+                return
+            except OSError:
+                pass
+        os.startfile(str(target if target.is_dir() else target.parent))  # type: ignore[attr-defined]
+        return
+    open_path(target if target.is_dir() else target.parent)
